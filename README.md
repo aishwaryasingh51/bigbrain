@@ -28,7 +28,7 @@ https://github.com/user-attachments/assets/eb5e2206-346d-4ccb-82d9-c1a2880d030b
 
 Big Brain is two AI agents working as one brain, and a terminal app that lets you watch and steer them from a single chat box.
 
-**Opus** (Claude Code) and **Neon** (Gemini, through the `agy` CLI) are equal partners. Both are orchestrators: they plan, challenge each other, and judge results, but they never do the hands-on work themselves. That goes to **limbs**, cheaper subagents (Haiku and Sonnet for Opus; Sonnet and Flash-Lite, both run through agy, for Neon). The terminal UI, `bigbrain-tui`, draws all of that as one animated brain: partner messages are sparks across the midline, and every limb is a nerve that grows, fires, and retracts.
+**Opus** (Claude Code) and **Neon** (Gemini, through the `agy` CLI) are equal partners. Both are orchestrators: they plan, challenge each other, and judge results, but they never do the hands-on work themselves. That goes to **limbs**, cheaper subagents (Haiku and Sonnet for Opus; Hydrogen, Flash-Lite and Sonnet via agy for Neon). The terminal UI, `bigbrain-tui`, draws all of that as one animated brain: partner messages are sparks across the midline, and every limb is a nerve that grows, fires, and retracts.
 
 You type once. You get one joint answer, and when the halves disagreed, you see exactly where and why.
 
@@ -41,7 +41,7 @@ You type once. You get one joint answer, and when the halves disagreed, you see 
 | Runs on | Claude Code (`claude`) | Gemini through Antigravity (`agy`) |
 | Colour | terracotta `#E07A5F` | ice blue `#6CB4EE` |
 | Role | orchestrator, equal partner | orchestrator, equal partner |
-| Limbs | Haiku, Sonnet | Sonnet (via agy), Flash-Lite |
+| Limbs | Haiku, Sonnet | Hydrogen, Flash-Lite, Sonnet (via agy) |
 | Does hands-on work? | never: it delegates | never: it delegates |
 
 Neither half is the boss. The half that receives your goal relays it, both critique the plan before any tool runs, and the cheapest model that reaches the quality bar does the work. The rules both halves follow live in one shared file, [`config/BIGBRAIN.md`](config/BIGBRAIN.md). The long-form design write-up is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
