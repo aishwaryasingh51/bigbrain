@@ -8,7 +8,8 @@
 
 <sub><em>Anatomy of one thought.</em> Every frame is the real UI rendered from a scripted, synthetic session. <a href="docs/media/hero.mp4">Watch the MP4</a> (full size, 1400 px).</sub>
 
-<!-- REEL_VIDEO_URL -->
+
+https://github.com/user-attachments/assets/eb5e2206-346d-4ccb-82d9-c1a2880d030b
 
 <sub><em>The 42-second reel (sound on)</em></sub>
 
