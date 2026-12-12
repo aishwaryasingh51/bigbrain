@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 756" width="1280" height="756" role="img" aria-labelledby="t d">
+  <title id="t">Big Brain architecture</title>
+  <desc id="d">The control plane (unmodified claude and agy CLIs with their limbs) emits events into a read-only telemetry plane, which feeds the 60 fps Big Brain TUI. The TUI sends keystrokes back through hc. No credentials are touched.</desc>
+  <defs>
+    <marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#B4A0E5"/></marker>
+    <marker id="ahc" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#E07A5F"/></marker>
+    <marker id="ahg" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#6CB4EE"/></marker>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#E07A5F"/><stop offset="0.5" stop-color="#B4A0E5"/><stop offset="1" stop-color="#6CB4EE"/>
+    </linearGradient>
+  </defs>
+  <style>
+    text { font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace; }
+    .h { font-size: 12px; letter-spacing: 2px; fill: #7A7490; }
+    .t { font-size: 20px; font-weight: 700; }
+    .s { font-size: 13px; fill: #E6DEEA; }
+    .m { font-size: 12px; fill: #7A7490; }
+    .l { font-size: 12px; fill: #B4A0E5; }
+  </style>
+  <rect width="1280" height="756" fill="#0B0A10"/>
+
+  <!-- control plane -->
+  <rect x="30" y="50" width="610" height="500" rx="14" fill="#12101A" stroke="#2B2738" stroke-dasharray="6 6"/>
+  <text x="54" y="82" class="h">CONTROL PLANE</text>
+  <text x="54" y="100" class="m">the unmodified claude and agy CLIs, each in its own pane</text>
+
+  <rect x="60" y="130" width="240" height="120" rx="12" fill="#161422" stroke="#E07A5F" stroke-width="1.5"/>
+  <text x="80" y="165" class="t" fill="#F09372">Opus</text>
+  <text x="80" y="188" class="s">Claude Code</text>
+  <text x="80" y="210" class="m">orchestrates, plans, judges</text>
+  <text x="80" y="228" class="m">never does hands-on work</text>
+
+  <rect x="390" y="130" width="240" height="120" rx="12" fill="#161422" stroke="#6CB4EE" stroke-width="1.5"/>
+  <text x="410" y="165" class="t" fill="#7EC4FA">Neon</text>
+  <text x="410" y="188" class="s">Gemini via agy</text>
+  <text x="410" y="210" class="m">orchestrates, plans, judges</text>
+  <text x="410" y="228" class="m">never does hands-on work</text>
+
+  <path d="M304 190 H386" stroke="#B4A0E5" stroke-width="2" marker-start="url(#ah)" marker-end="url(#ah)" fill="none"/>
+  <text x="345" y="172" text-anchor="middle" class="l">peers</text>
+  <text x="345" y="214" text-anchor="middle" class="l">equal</text>
+
+  <!-- limbs -->
+  <g stroke-width="1.5" fill="none">
+    <path d="M130 250 V300" stroke="#E07A5F"/><path d="M230 250 V300" stroke="#E07A5F"/>
+    <path d="M450 250 V300" stroke="#6CB4EE"/><path d="M570 250 V300" stroke="#6CB4EE"/>
+  </g>
+  <g>
+    <rect x="80" y="300" width="100" height="40" rx="20" fill="#161422" stroke="#E07A5F"/><text x="130" y="325" text-anchor="middle" class="s">Haiku</text>
+    <rect x="180" y="300" width="100" height="40" rx="20" fill="#161422" stroke="#E07A5F"/><text x="230" y="325" text-anchor="middle" class="s">Sonnet</text>
+    <rect x="395" y="300" width="110" height="40" rx="20" fill="#161422" stroke="#6CB4EE"/><text x="450" y="325" text-anchor="middle" class="s">Sonnet (agy)</text>
+    <rect x="515" y="300" width="110" height="40" rx="20" fill="#161422" stroke="#6CB4EE"/><text x="570" y="325" text-anchor="middle" class="s">Flash-Lite</text>
+  </g>
+  <text x="335" y="372" text-anchor="middle" class="l">limbs do the hands-on work; they show up as nerves on the brain</text>
+
+  <rect x="60" y="410" width="570" height="112" rx="10" fill="#161422" stroke="#2B2738"/>
+  <text x="80" y="438" class="s">The joint answer</text>
+  <text x="80" y="460" class="m">both halves agree a draft, then one half pipes it in:</text>
+  <text x="80" y="484" class="s" fill="#F4C86E">bigbrain-tui answer &lt;session&gt;</text>
+  <text x="80" y="504" class="m">markdown on stdin, with optional disagreement front matter</text>
+
+  <!-- telemetry plane -->
+  <rect x="700" y="50" width="550" height="270" rx="14" fill="#12101A" stroke="#2B2738" stroke-dasharray="6 6"/>
+  <text x="724" y="82" class="h">TELEMETRY PLANE</text>
+  <text x="724" y="100" class="m">read-only: files and events, never credentials</text>
+  <g>
+    <rect x="724" y="120" width="502" height="42" rx="8" fill="#161422" stroke="#E07A5F" stroke-opacity="0.6"/>
+    <text x="742" y="146" class="s">Claude Code hooks</text><text x="1210" y="146" text-anchor="end" class="m">session JSONL spool</text>
+    <rect x="724" y="172" width="502" height="42" rx="8" fill="#161422" stroke="#6CB4EE" stroke-opacity="0.6"/>
+    <text x="742" y="198" class="s">agy transcripts</text><text x="1210" y="198" text-anchor="end" class="m">file watcher (notify)</text>
+    <rect x="724" y="224" width="502" height="42" rx="8" fill="#161422" stroke="#B4A0E5" stroke-opacity="0.6"/>
+    <text x="742" y="250" class="s">hc pane state</text><text x="1210" y="250" text-anchor="end" class="m">events and peek reads</text>
+    <rect x="724" y="276" width="502" height="30" rx="8" fill="#161422" stroke="#F4C86E" stroke-opacity="0.6"/>
+    <text x="742" y="296" class="s">.pending side files</text><text x="1210" y="296" text-anchor="end" class="m">the exact command to approve</text>
+  </g>
+
+  <!-- events arrow control -> telemetry -->
+  <path d="M640 190 H696" stroke="#B4A0E5" stroke-width="2" marker-end="url(#ah)" fill="none"/>
+  <text x="668" y="176" text-anchor="middle" class="l">events</text>
+
+  <!-- TUI -->
+  <rect x="700" y="400" width="550" height="150" rx="14" fill="#161422" stroke="url(#g)" stroke-width="2"/>
+  <text x="724" y="436" class="t" fill="url(#g)">bigbrain-tui</text>
+  <text x="724" y="460" class="s">the face: Ratatui + tachyonfx, about 60 fps</text>
+  <text x="724" y="486" class="m">Idle  /  Thinking  /  Answering  /  Peek</text>
+  <text x="724" y="506" class="m">chat box, approval bar, ? help card, disagreement chip</text>
+  <text x="724" y="528" class="m">reduce-motion, --static and --ascii fall back cleanly</text>
+  <path d="M975 320 V396" stroke="#B4A0E5" stroke-width="2" marker-end="url(#ah)" fill="none"/>
+  <text x="990" y="364" class="l">folded into one live view</text>
+
+  <!-- keys back -->
+  <path d="M696 520 H660 Q640 520 640 500 V470" stroke="#B4A0E5" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#ah)" fill="none"/>
+  <text x="700" y="572" class="l">dashed: hc send carries your chat, approve and deny back</text>
+  <text x="700" y="588" class="m">risky commands need a second press, only after a fresh re-check</text>
+
+  <!-- guarantees -->
+  <rect x="30" y="600" width="1220" height="126" rx="14" fill="#12101A" stroke="#2B2738"/>
+  <text x="54" y="632" class="h">GUARANTEES</text>
+  <text x="54" y="660" class="s" fill="#F4C86E">Zero credential touch.</text>
+  <text x="250" y="660" class="s">No OAuth tokens read, nothing proxied, no API keys handled. The CLIs stay unmodified.</text>
+  <text x="54" y="684" class="s" fill="#F4C86E">Approvals are exact.</text>
+  <text x="250" y="684" class="s">The command shown is never parsed off the screen; each half writes it to a side file.</text>
+  <text x="54" y="706" class="m">Ambiguous or stale prompts are Peek-only: you answer them in the real pane.</text>
+</svg>

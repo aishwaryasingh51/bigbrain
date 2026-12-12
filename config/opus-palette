@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# opus-palette: Anthropic warm clay/ivory theme for Opus's pane in Big Brain mode.
+#
+# Same technique as neon-look: per-pane OSC 10/11/12 + OSC 4 (0..15) overrides
+# supported by Herdr's libghostty-vt engine, plus OSC 104/110/111/112 reset on
+# exit so the pane returns to the terminal's normal palette when claude quits.
+#
+# Verified Anthropic brand palette:
+#   #1F1C1A  Warm dark slate-brown canvas
+#   #F0EEE6  Anthropic Ivory (primary foreground)
+#   #D97757  Anthropic Clay (primary brand accent / cursor)
+#   #CC785C  Anthropic Book Cloth (secondary terracotta)
+#   #D4A27F  Anthropic Kraft (warm ochre accent)
+#   #EBDBBC  Anthropic Manilla (warm cream highlight)
+
+# Single atomic writes so OSC sequences cannot interleave with claude output.
+OSC_PALETTE=$'\033]10;#F0EEE6\007'\
+$'\033]11;#1F1C1A\007'\
+$'\033]12;#D97757\007'\
+$'\033]4;0;#1F1C1A\007'\
+$'\033]4;1;#E05D63\007'\
+$'\033]4;2;#7EB87A\007'\
+$'\033]4;3;#D4A27F\007'\
+$'\033]4;4;#D97757\007'\
+$'\033]4;5;#CC785C\007'\
+$'\033]4;6;#DFC29D\007'\
+$'\033]4;7;#E2DCD0\007'\
+$'\033]4;8;#9A8D81\007'\
+$'\033]4;9;#F07378\007'\
+$'\033]4;10;#9AD496\007'\
+$'\033]4;11;#EBDBBC\007'\
+$'\033]4;12;#E88B6B\007'\
+$'\033]4;13;#DB8E72\007'\
+$'\033]4;14;#EBDBBC\007'\
+$'\033]4;15;#F0EEE6\007'
+
+OSC_RESET=$'\033]104\007\033]110\007\033]111\007\033]112\007'
+
+case "${1:-apply}" in
+  apply) printf '%s' "$OSC_PALETTE" ;;
+  reset) printf '%s' "$OSC_RESET" ;;
+  *) echo "usage: opus-palette [apply|reset]" >&2; exit 2 ;;
+esac

@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 300" width="1280" height="300" role="img" aria-labelledby="t d">
+  <title id="t">Big Brain</title>
+  <desc id="d">Two AI halves, one living brain. A terminal UI for Opus and Neon.</desc>
+  <defs>
+    <linearGradient id="word" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#E07A5F"/>
+      <stop offset="0.28" stop-color="#F09372"/>
+      <stop offset="0.5" stop-color="#B4A0E5"/>
+      <stop offset="0.75" stop-color="#7EC4FA"/>
+      <stop offset="1" stop-color="#6CB4EE"/>
+    </linearGradient>
+    <linearGradient id="rule" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#E07A5F" stop-opacity="0"/>
+      <stop offset="0.2" stop-color="#E07A5F"/>
+      <stop offset="0.5" stop-color="#B4A0E5"/>
+      <stop offset="0.8" stop-color="#6CB4EE"/>
+      <stop offset="1" stop-color="#6CB4EE" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="glowL" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#E07A5F" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#E07A5F" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowR" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#6CB4EE" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#6CB4EE" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="3" cy="3" r="1" fill="#2B2738"/>
+    </pattern>
+  </defs>
+  <rect width="1280" height="300" fill="#0B0A10"/>
+  <rect width="1280" height="300" fill="url(#dots)" opacity="0.55"/>
+  <ellipse cx="400" cy="130" rx="380" ry="170" fill="url(#glowL)"/>
+  <ellipse cx="880" cy="130" rx="380" ry="170" fill="url(#glowR)"/>
+  <text x="640" y="150" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="116" font-weight="800" letter-spacing="-2" fill="url(#word)">Big Brain</text>
+  <rect x="340" y="176" width="600" height="2" fill="url(#rule)"/>
+  <text x="640" y="214" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="20" fill="#E6DEEA" letter-spacing="0.5">Two AI halves. One chat box. One living brain.</text>
+  <g font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="13" text-anchor="middle">
+    <g transform="translate(402 246)">
+      <rect width="104" height="26" rx="13" fill="#161422" stroke="#2B2738"/>
+      <text x="52" y="17" fill="#F4A382">Rust 2024</text>
+    </g>
+    <g transform="translate(518 246)">
+      <rect width="116" height="26" rx="13" fill="#161422" stroke="#2B2738"/>
+      <text x="58" y="17" fill="#B4A0E5">Ratatui 0.30</text>
+    </g>
+    <g transform="translate(646 246)">
+      <rect width="120" height="26" rx="13" fill="#161422" stroke="#2B2738"/>
+      <text x="60" y="17" fill="#9CD4FF">tachyonfx 0.25</text>
+    </g>
+    <g transform="translate(778 246)">
+      <rect width="100" height="26" rx="13" fill="#161422" stroke="#2B2738"/>
+      <text x="50" y="17" fill="#F4C86E">MIT</text>
+    </g>
+  </g>
+</svg>

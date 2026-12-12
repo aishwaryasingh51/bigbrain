@@ -1,0 +1,352 @@
+#!/usr/bin/env bash
+# bigbrain-fallback: keep Neon (agy in a Herdr pane) working when Gemini quota runs out
+# by switching her to agy's Claude Sonnet 5.5 (medium), and back when Gemini recovers.
+# Called by bigbrain-neon: `bigbrain-neon fallback on|off|status`; the watcher is started by
+# bigbrain-neon when Neon launches and stopped by `bigbrain-neon off`. Portable (macOS + Linux).
+#   bigbrain-fallback on|off|status [opus-terminal]
+#   bigbrain-fallback watch <opus-terminal> <neon-terminal>   (the watcher, normally detached)
+#   bigbrain-fallback start|stop <opus-terminal>
+#   bigbrain-fallback decide      (dry run: parse real `agy -p /quota`, print the decision)
+#   bigbrain-fallback switch claude|gemini --dry-run   (print the steps, send nothing)
+# Env: BIGBRAIN_FALLBACK_MODEL, BIGBRAIN_NEON_MODEL (see docs/configuration.md), BIGBRAIN_NEON_FALLBACK_POLL (30s), BIGBRAIN_NEON_FALLBACK_SLOWPOLL (600s)
+STATE="$HOME/.local/state/bigbrain-neon"
+BBSTATE="$HOME/.local/state/bigbrain"
+LOG="$BBSTATE/neon-fallback.log"
+AWAYLOG="$BBSTATE/neon-away-log.md"
+AGY_SETTINGS_FILE="$HOME/.gemini/antigravity-cli/settings.json"
+CLAUDE_MODEL="${BIGBRAIN_FALLBACK_MODEL:-claude-sonnet-5-5-medium}"
+GEMINI_MODEL="${BIGBRAIN_NEON_MODEL:-gemini-pro-orchestrator-neon}"
+for _m in "$CLAUDE_MODEL" "$GEMINI_MODEL"; do
+  [[ "$_m" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bigbrain-fallback: invalid model name in BIGBRAIN_FALLBACK_MODEL/BIGBRAIN_NEON_MODEL (allowed: A-Za-z0-9._-)" >&2; exit 1; }
+done
+POLL="${BIGBRAIN_NEON_FALLBACK_POLL:-30}"
+SLOWPOLL="${BIGBRAIN_NEON_FALLBACK_SLOWPOLL:-600}"
+mkdir -p "$STATE" "$BBSTATE"
+
+log() { printf '%s [%s] %s\n' "$(date '+%F %T')" "${HC_TERMINAL_ID:-?}" "$*" >> "$LOG"; }
+
+# ---- quota ---------------------------------------------------------------
+# Run a command with a timeout (no GNU timeout on macOS).
+run_timeout() {
+  local secs=$1; shift
+  "$@" & local pid=$!
+  ( sleep "$secs" & sp=$!; trap 'kill "$sp" 2>/dev/null; exit 0' TERM
+    wait "$sp" && kill "$pid" 2>/dev/null ) >/dev/null 2>&1 & local wd=$!
+  wait "$pid" 2>/dev/null; local rc=$?
+  kill "$wd" 2>/dev/null; wait "$wd" 2>/dev/null
+  return $rc
+}
+
+# `agy -p /quota` prints tab-separated rows: pool, window, "NN%", reset time. Cached in QUOTA.
+fetch_quota() { QUOTA=$(run_timeout 90 agy -p /quota 2>/dev/null </dev/null); }
+
+# quota_pct <pool-substring> <window-substring>: integer percent, or empty if not found
+quota_pct() {
+  printf '%s\n' "$QUOTA" | awk -F'\t' -v pool="$1" -v win="$2" '
+    index($1, pool) && index($2, win) {
+      v = $3; gsub(/[^0-9.]/, "", v)
+      if (v != "") { print int(v + 0); exit }
+    }'
+}
+
+# quota_reset <pool-substring> <window-substring>: reset time column ($4), or empty if not found
+quota_reset() {
+  printf '%s\n' "$QUOTA" | awk -F'\t' -v pool="$1" -v win="$2" '
+    index($1, pool) && index($2, win) && $4 != "" { print $4; exit }'
+}
+
+# sets G5 GW C5 CW (empty when unreadable)
+parse_quota() {
+  G5=$(quota_pct "Gemini" "Five Hour");  GW=$(quota_pct "Gemini" "Weekly")
+  C5=$(quota_pct "Claude" "Five Hour");  CW=$(quota_pct "Claude" "Weekly")
+}
+quota_summary() {
+  printf 'Gemini 5h %s%% weekly %s%% | Claude/GPT 5h %s%% weekly %s%%' \
+    "${G5:-?}" "${GW:-?}" "${C5:-?}" "${CW:-?}"
+}
+is_num() { case "$1" in ""|*[!0-9]*) return 1;; esac; }
+
+# should we go to Claude? Gemini out (either window at 0) AND Claude readable and above 0 in both.
+want_claude() {
+  is_num "$G5" && is_num "$GW" && is_num "$C5" && is_num "$CW" || return 1
+  { [ "$G5" -eq 0 ] || [ "$GW" -eq 0 ]; } && [ "$C5" -gt 0 ] && [ "$CW" -gt 0 ]
+}
+# should we go back to Gemini? both Gemini windows readable and above 0.
+want_gemini() { is_num "$G5" && is_num "$GW" && [ "$G5" -gt 0 ] && [ "$GW" -gt 0 ]; }
+
+# ---- herdr ---------------------------------------------------------------
+neon_state() { hc get "$1" 2>/dev/null | jq -r '.status.state // empty'; }
+neon_msg()   { hc get "$1" 2>/dev/null | jq -r '.status.msg // empty'; }
+neon_live()  { [ "$(hc get "$1" 2>/dev/null | jq -r '.state // empty')" = live ]; }
+pane_app()   { hc get "$1" 2>/dev/null | jq -r '.status.app // empty'; }
+ready_state() { case "$1" in idle|done|error) return 0;; esac; return 1; }
+# agy shows "Individual quota reached" in-pane while the status can stay "working" (agy is stopped then)
+pane_quota_text() { hc read "$1" 2>/dev/null | tail -n 15 | grep -qiE 'Individual quota reached|RESOURCE_EXHAUSTED|quota reached.*Resets in'; }
+
+# pick_neon <a> <b>: print whichever of the two panes runs agy (.status.app == antigravity).
+# Refuses (rc 1) if neither or both do, so keys never go to a claude-code pane.
+pick_neon() {
+  local aa ab
+  aa=$(pane_app "$1"); ab=$(pane_app "$2")
+  if [ "$aa" = antigravity ] && [ "$ab" != antigravity ]; then printf '%s\n' "$1"
+  elif [ "$ab" = antigravity ] && [ "$aa" != antigravity ]; then printf '%s\n' "$2"
+  else return 1; fi
+}
+mode_of()    { hc get "$1" 2>/dev/null | jq -r '.labels["neon.fallback"] // empty'; }
+partner_of() { hc get "$1" 2>/dev/null | jq -r '.labels["neon.partner"] // empty'; }
+
+# type a string as raw keys (hc keys takes one key name per character)
+type_keys() {  # <terminal> <text>
+  local t=$1 s=$2 args=() c i
+  for ((i = 0; i < ${#s}; i++)); do
+    c=${s:i:1}; [ "$c" = " " ] && c=space
+    args+=("$c")
+  done
+  hc keys "$t" "${args[@]}" >/dev/null
+}
+
+# agy's /model rewrites "model" in its settings.json; put the old value back.
+restore_model() {  # <value>
+  [ -n "$1" ] && [ -f "$AGY_SETTINGS_FILE" ] || return 0
+  local tmp="$AGY_SETTINGS_FILE.fallback.$$" mode
+  mode=$(stat -f %Lp "$AGY_SETTINGS_FILE" 2>/dev/null || stat -c %a "$AGY_SETTINGS_FILE" 2>/dev/null)
+  case "$mode" in [0-7][0-7][0-7]|[0-7][0-7][0-7][0-7]) ;; *) mode=600;; esac
+  # settings.json holds secrets: temp file is private from creation and keeps the original mode
+  if ( umask 077; jq --arg m "$1" '.model = $m' "$AGY_SETTINGS_FILE" > "$tmp" 2>/dev/null ) \
+     && [ -s "$tmp" ] && chmod "$mode" "$tmp"; then
+    mv "$tmp" "$AGY_SETTINGS_FILE"
+  else
+    rm -f "$tmp"; log "restore_model failed"
+  fi
+}
+
+# switch_model <neon> <model> [--dry-run]: only while Neon is idle or error (or stopped on a quota message).
+do_switch() {
+  local neon=$1 model=$2 dry=${3:-} st snap
+  if [ "$dry" = --dry-run ]; then
+    snap=$(jq -r '.model // empty' "$AGY_SETTINGS_FILE" 2>/dev/null)
+    echo "dry-run: target pane $neon (app '$(pane_app "$neon")'); would snapshot settings model ('$snap'), keys: esc, '/model $model', enter, then restore it"
+    return 0
+  fi
+  # hard guard: only ever type into an agy pane
+  [ "$(pane_app "$neon")" = antigravity ] || { log "switch to $model refused: $neon is not an antigravity pane"; return 1; }
+  st=$(neon_state "$neon")
+  ready_state "$st" || pane_quota_text "$neon" || { log "switch to $model skipped: Neon state is '$st'"; return 1; }
+  snap=$(jq -r '.model // empty' "$AGY_SETTINGS_FILE" 2>/dev/null)
+  hc keys "$neon" esc >/dev/null || return 1
+  sleep 1
+  type_keys "$neon" "/model $model" || return 1
+  sleep 1
+  hc keys "$neon" enter >/dev/null || return 1
+  sleep 3
+  restore_model "$snap"
+  sleep 3
+  restore_model "$snap"      # agy may write settings a moment after the switch
+  log "sent /model $model to $neon (settings model restored to '$snap')"
+}
+
+notify() {  # <terminal> <text>; never blocks the caller
+  [ -n "$1" ] || return 0
+  ( hc send "$1" "$2" >/dev/null 2>&1 & )
+}
+
+# Gemini reset time for the blocking window from cached /quota output, or empty
+gemini_reset() {
+  if is_num "$GW" && [ "$GW" -eq 0 ]; then
+    quota_reset "Gemini" "Weekly"
+  elif is_num "$G5" && [ "$G5" -eq 0 ]; then
+    quota_reset "Gemini" "Five Hour"
+  else
+    local r; r=$(quota_reset "Gemini" "Five Hour")
+    [ -n "$r" ] && printf '%s\n' "$r" || quota_reset "Gemini" "Weekly"
+  fi
+}
+# append a "## away|back <timestamp>" marker to the away log (append-only; creates dir/file)
+away_mark() {  # <away|back> [note]
+  mkdir -p "$BBSTATE" 2>/dev/null
+  printf '\n## %s %s\n%s\n' "$1" "$(date '+%F %T')" "${2:-}" >> "$AWAYLOG" 2>/dev/null || log "away log write failed"
+}
+
+go_claude() {  # <opus> <neon> <reason>
+  local lab=claude; [ "$3" = manual ] && lab=manual
+  do_switch "$2" "$CLAUDE_MODEL" || return 1
+  hc label "$2" "neon.fallback=$lab" >/dev/null 2>&1
+  hc label "$1" "neon.fallback=$lab" >/dev/null 2>&1
+  log "FALLBACK ON ($3): $(quota_summary)"
+  local rs back="" away; rs=$(gemini_reset); [ -n "$rs" ] && back=", back ~$rs"
+  away="NEON AWAY (Gemini quota out$back): stand-in mode per BIGBRAIN.md."
+  away_mark away "Reason: $3. $(quota_summary)"
+  notify "$2" "$away Gemini quota out; you are now on Claude Sonnet 5.5 in agy. read_file can't open PDFs/audio; for limbs use agy claude-sonnet-5-5-low via hc run or ask Opus. Continue your task."
+  notify "$1" "$away Neon switched to Claude Sonnet 5.5 in agy ($3). Both halves are Claude-family now, so tell the user: blind-spot checks are weaker. Gemini Flash limbs fail meanwhile."
+}
+go_gemini() {  # <opus> <neon> <reason>
+  do_switch "$2" "$GEMINI_MODEL" || return 1
+  hc label "$2" neon.fallback= >/dev/null 2>&1
+  hc label "$1" neon.fallback= >/dev/null 2>&1
+  log "FALLBACK OFF ($3): $(quota_summary)"
+  local back="NEON BACK: review ~/.local/state/bigbrain/neon-away-log.md since the last away marker and its diffs."
+  away_mark back "Reason: $3."
+  notify "$2" "$back You are back on Gemini ($3). Continue your task."
+  notify "$1" "$back Neon is back on Gemini ($3); the two halves are independent again."
+}
+
+# ---- watcher -------------------------------------------------------------
+pidfile() { printf '%s/fallback.%s.pid\n' "$STATE" "$1"; }
+lockdir() { printf '%s/fallback.%s.lock\n' "$STATE" "$1"; }
+
+watcher_pid() {  # live watcher pid for an opus terminal, or nothing
+  local p; p=$(cat "$(pidfile "$1")" 2>/dev/null)
+  [ -n "$p" ] && kill -0 "$p" 2>/dev/null && ps -p "$p" -o command= 2>/dev/null | grep -q bigbrain-fallback && echo "$p"
+}
+
+cmd_watch() {
+  opus=$1; neon=$2; local bad=0 mode st msg nap drained=0 false_sig="" sig="" err_quota=0
+  [ -n "$opus" ] && [ -n "$neon" ] || { echo "watch <opus> <neon>" >&2; exit 2; }
+  lk=$(lockdir "$opus"); SLP=
+  if ! mkdir "$lk" 2>/dev/null; then
+    watcher_pid "$opus" >/dev/null && exit 0       # one watcher only
+    rm -rf "$lk"; mkdir "$lk" 2>/dev/null || exit 0 # stale lock from a crashed watcher
+  fi
+  echo $$ > "$(pidfile "$opus")"
+  trap '[ -n "$SLP" ] && kill "$SLP" 2>/dev/null; rm -rf "$lk" "$(pidfile "$opus")"' EXIT
+  trap 'exit 0' TERM INT HUP
+  log "watcher $$ started for $opus -> $neon"
+  while :; do
+    if ! neon_live "$neon"; then
+      bad=$((bad + 1)); [ $bad -ge 3 ] && { log "Neon $neon gone, watcher exiting"; break; }
+    else
+      bad=0
+      mode=$(mode_of "$neon"); st=$(neon_state "$neon"); drained=0
+      [ "$st" = error ] && false_sig=""
+      if [ -z "$mode" ]; then
+        msg=$(neon_msg "$neon"); err_quota=0; sig=""
+        if [ "$st" = error ] && printf '%s' "$msg" | grep -qi quota; then
+          err_quota=1
+        elif pane_quota_text "$neon"; then
+          sig=$(hc read "$neon" 2>/dev/null | tail -n 15 | cksum)
+        fi
+        if [ $err_quota -eq 1 ] || { [ -n "$sig" ] && [ "$sig" != "$false_sig" ]; }; then
+          fetch_quota; parse_quota
+          if want_claude; then
+            go_claude "$opus" "$neon" auto || log "switch deferred"
+            false_sig=""
+          else
+            log "quota error but no switch: $(quota_summary)"
+            { [ "${G5:-1}" = 0 ] || [ "${GW:-1}" = 0 ]; } && { [ "${C5:-1}" = 0 ] || [ "${CW:-1}" = 0 ]; } && drained=1
+            if [ $err_quota -eq 0 ] && [ -n "$sig" ] && is_num "$G5" && is_num "$GW" && [ "${G5:-0}" -gt 0 ] && [ "${GW:-0}" -gt 0 ]; then
+              false_sig=$sig
+            fi
+          fi
+        fi
+      elif [ "$mode" = claude ]; then
+        # slow poll: only check quota; go back when both Gemini windows have room
+        if ready_state "$st"; then
+          fetch_quota; parse_quota
+          if want_gemini; then
+            go_gemini "$opus" "$neon" "Gemini quota is back" && false_sig=""
+          fi
+        fi
+      fi
+      if [ "$(mode_of "$neon")" = claude ]; then nap=$SLOWPOLL; else nap=$POLL; fi
+      # both pools empty: nothing to switch to, so don't hammer /quota
+      [ $drained = 1 ] && nap=$SLOWPOLL
+    fi
+    [ $bad -gt 0 ] && nap=$POLL
+    sleep "$nap" & SLP=$!
+    wait $!
+  done
+}
+
+cmd_start() {  # idempotent, detached
+  local opus=$1 neon
+  [ -n "$opus" ] || return 1
+  watcher_pid "$opus" >/dev/null && return 0
+  neon=$(partner_of "$opus"); [ -n "$neon" ] || return 1
+  if command -v setsid >/dev/null 2>&1; then
+    setsid nohup "$0" watch "$opus" "$neon" >/dev/null 2>&1 </dev/null 9>&- &
+  elif command -v perl >/dev/null 2>&1; then
+    perl -MPOSIX=setsid -e 'fork and exit 0; POSIX::setsid(); exec @ARGV' "$0" watch "$opus" "$neon" >/dev/null 2>&1 </dev/null 9>&-
+  else
+    nohup "$0" watch "$opus" "$neon" >/dev/null 2>&1 </dev/null 9>&- &
+  fi
+}
+cmd_stop() {
+  local opus=$1 p
+  p=$(watcher_pid "$opus") && kill "$p" 2>/dev/null
+  rm -rf "$(lockdir "$opus")" "$(pidfile "$opus")"
+  return 0
+}
+
+# ---- user commands -------------------------------------------------------
+manual_neon() {  # sets OPUS, NEON from HC_TERMINAL_ID or the given terminal
+  OPUS=${1:-${HC_TERMINAL_ID:-}}
+  [ -n "$OPUS" ] || { echo "bigbrain-neon: HC_TERMINAL_ID not set" >&2; exit 1; }
+  local partner pick
+  partner=$(partner_of "$OPUS")
+  [ -n "$partner" ] && neon_live "$partner" || { echo "bigbrain-neon: no live partner" >&2; exit 1; }
+  # may be run from Neon's own pane: target is whichever pane runs agy, never a claude-code pane
+  pick=$(pick_neon "$OPUS" "$partner") || { echo "bigbrain-neon: can't tell which pane is Neon (need exactly one antigravity pane); refusing" >&2; exit 1; }
+  if [ "$pick" != "$partner" ]; then OPUS=$partner; fi
+  NEON=$pick
+}
+wait_free() {  # wait up to 2 min for Neon to be idle/error
+  local i
+  for i in $(seq 1 24); do
+    ready_state "$(neon_state "$NEON")" && return 0; sleep 5
+  done
+  echo "Neon is busy; try again when she's idle." >&2; return 1
+}
+
+cmd_status() {
+  manual_neon "$1"
+  local mode; mode=$(mode_of "$NEON")
+  case "$mode" in
+    "") echo "mode: gemini (normal)";;
+    manual) echo "mode: claude fallback (manual; stays until 'bigbrain-neon fallback off')";;
+    *) echo "mode: claude fallback (automatic; returns when Gemini quota is back)";;
+  esac
+  echo "Neon: $NEON, state $(neon_state "$NEON")"
+  local p; p=$(watcher_pid "$OPUS") && echo "watcher: running (pid $p)" || echo "watcher: not running"
+  fetch_quota; parse_quota; echo "quota: $(quota_summary)"
+  echo "log: $LOG"
+}
+
+cmd_on() {
+  manual_neon "$1"
+  [ "$(mode_of "$NEON")" = "" ] || { echo "already in fallback ($(mode_of "$NEON"))"; return 0; }
+  wait_free || return 1
+  go_claude "$OPUS" "$NEON" manual && echo "Neon switched to Claude Sonnet 5.5 (manual)" || { echo "switch failed, see $LOG" >&2; return 1; }
+}
+cmd_off() {
+  manual_neon "$1"
+  [ -n "$(mode_of "$NEON")" ] || { echo "already on Gemini"; return 0; }
+  wait_free || return 1
+  go_gemini "$OPUS" "$NEON" manual && echo "Neon switched back to Gemini" || { echo "switch failed, see $LOG" >&2; return 1; }
+}
+
+cmd_decide() {  # dry run against the real /quota
+  fetch_quota; parse_quota
+  echo "quota: $(quota_summary)"
+  if want_claude; then echo "decision: would switch to Claude (if Neon showed a quota error and is idle/error)"
+  else echo "decision: no switch to Claude"; fi
+  if want_gemini; then echo "decision: would switch back to Gemini (if in fallback)"
+  else echo "decision: would not switch back to Gemini"; fi
+}
+
+c="${1:-}"; shift || true
+case "$c" in
+  watch) cmd_watch "$@" ;;
+  start) cmd_start "$@" ;;
+  stop) cmd_stop "$@" ;;
+  on) cmd_on "$@" ;;
+  off) cmd_off "$@" ;;
+  status|"") cmd_status "$@" ;;
+  decide) cmd_decide ;;
+  switch)
+    case "${1:-}" in
+      claude) manual_neon; do_switch "$NEON" "$CLAUDE_MODEL" --dry-run ;;
+      gemini) manual_neon; do_switch "$NEON" "$GEMINI_MODEL" --dry-run ;;
+      *) echo "usage: switch claude|gemini --dry-run" >&2; exit 2 ;;
+    esac ;;
+  *) echo "usage: bigbrain-fallback on|off|status | decide | switch claude|gemini --dry-run" >&2; exit 2 ;;
+esac

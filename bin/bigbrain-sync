@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# bigbrain-sync [--debounce SECONDS]  commit+pull+push the Big Brain repo paths. Silent, never fails.
+# OPT-IN: does nothing unless BIGBRAIN_SYNC_REPO names a git repo (it will pull --rebase and push there).
+# Env: BIGBRAIN_SYNC_REPO, BIGBRAIN_SYNC_PATHS (default: stow-style layout), BIGBRAIN_SYNC_HOSTNAME=1 (put hostname in commit messages).
+[ -n "${BIGBRAIN_SYNC_REPO:-}" ] || exit 0
+STATE="$HOME/.local/state/bigbrain"
+LOG="$STATE/sync.log"
+mkdir -p "$STATE" 2>/dev/null
+deb=0
+[ "${1:-}" = "--debounce" ] && deb="${2:-0}"
+case "$deb" in ''|*[!0-9]*) deb=0;; esac
+
+# The git repo that tracks your Big Brain files (and optionally memory). Required (opt-in).
+REPO="$BIGBRAIN_SYNC_REPO"
+
+now="$(date +%s)"
+if [ "$deb" -gt 0 ] && [ -f "$STATE/last-sync" ]; then
+  last="$(cat "$STATE/last-sync" 2>/dev/null)"
+  case "$last" in ''|*[!0-9]*) last=0;; esac
+  [ $((now - last)) -lt "$deb" ] && exit 0
+fi
+
+LOCKDIR=""
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$STATE/lock"
+  flock -n 9 || exit 0
+else
+  LOCKDIR="$STATE/lock.d"
+  if ! mkdir "$LOCKDIR" 2>/dev/null; then
+    # stale lock (>10 min)?
+    m="$(find "$LOCKDIR" -maxdepth 0 -mmin +10 2>/dev/null)"
+    [ -n "$m" ] || exit 0
+    rmdir "$LOCKDIR" 2>/dev/null; mkdir "$LOCKDIR" 2>/dev/null || exit 0
+  fi
+  trap 'rmdir "$LOCKDIR" 2>/dev/null' EXIT
+fi
+
+fail() { printf '%s %s\n' "$(date '+%F %T')" "$*" >>"$LOG"; exit 0; }
+
+[ -d "$REPO/.git" ] || exit 0
+cd "$REPO" 2>/dev/null || fail "no repo $REPO"
+export GIT_TERMINAL_PROMPT=0
+# Paths (relative to the repo) to commit. Override with BIGBRAIN_SYNC_PATHS (space separated).
+# Default matches a GNU Stow style dotfiles layout.
+if [ -n "${BIGBRAIN_SYNC_PATHS:-}" ]; then
+  read -r -a paths <<<"$BIGBRAIN_SYNC_PATHS"
+else
+  paths=(bigbrain/.config/bigbrain
+         local/.local/bin/bigbrain local/.local/bin/bigbrain-neon local/.local/bin/bigbrain-fallback local/.local/bin/bigbrain-busy
+         local/.local/bin/bigbrain-sync
+         claude/.claude/skills/bigbrain)
+fi
+existing=()
+for p in "${paths[@]}"; do [ -e "$p" ] || [ -L "$p" ] && existing+=("$p"); done
+out="$(git add -- "${existing[@]}" 2>&1)" || fail "git add: $out"
+if ! git diff --cached --quiet -- "${existing[@]}"; then
+  # secret scan of what is about to be committed; on a hit, unstage and stop
+  bad=""
+  if git diff --cached --name-only -- "${existing[@]}" | grep -Eq '(^|/)(\.env[^/]*|[^/]*\.pem|[^/]*\.key|id_[^/]*)$'; then
+    bad="staged filename looks like a secret file"
+  elif git diff --cached -U0 -- "${existing[@]}" | grep '^+' | grep -Eq 'gh[p]_|github_[p]at_|(^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}|AIza|xox[bp]-|BEGIN .*PRIVATE KEY'; then
+    bad="staged content matches a secret pattern"
+  fi
+  if [ -n "$bad" ]; then
+    git reset -q -- "${existing[@]}" 2>/dev/null
+    msg="bigbrain-sync ABORTED: $bad. Changes were unstaged and nothing was committed or pushed. Review with git diff."
+    echo "$msg" >&2
+    fail "$msg"
+  fi
+  host=""; [ "${BIGBRAIN_SYNC_HOSTNAME:-}" = 1 ] && host="$(hostname -s) "
+  msg="bigbrain-sync: ${host}$(date '+%F %T')
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+  out="$(git commit -q -m "$msg" -- "${existing[@]}" 2>&1)" || fail "git commit: $out"
+fi
+# never push to a public repo unless explicitly allowed
+if [ "${BIGBRAIN_SYNC_ALLOW_PUBLIC:-}" != 1 ]; then
+  vis=unknown
+  url="$(git remote get-url "$(git remote | head -1)" 2>/dev/null)"
+  slug="$(printf '%s' "$url" | sed -E 's#^(git@[^:]+:|https?://[^/]+/|ssh://[^/]+/)##; s#\.git$##')"
+  if [ -n "$slug" ] && command -v gh >/dev/null 2>&1; then
+    case "$(gh repo view "$slug" --json isPrivate -q .isPrivate 2>/dev/null)" in
+      true) vis=private ;; false) vis=public ;;
+    esac
+  fi
+  if [ "$vis" != private ]; then
+    msg="bigbrain-sync: remote repo is $vis; not pushing (set BIGBRAIN_SYNC_ALLOW_PUBLIC=1 to override). Committed locally only."
+    echo "$msg" >&2
+    fail "$msg"
+  fi
+fi
+out="$(git pull --rebase --autostash -q 2>&1)" || fail "git pull: $out"
+out="$(git push -q 2>&1)" || fail "git push: $out"
+date +%s >"$STATE/last-sync"
+exit 0

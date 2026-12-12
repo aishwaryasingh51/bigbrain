@@ -1,0 +1,209 @@
+#!/usr/bin/env bash
+command -v setsid >/dev/null 2>&1 || setsid() { "$@"; }   # macOS has no setsid
+# bigbrain-neon: Big Brain plumbing. Pairs a top-level Claude session in Herdr with an agy
+# (Neon) pane on its right. Both brains load ~/.config/bigbrain/BIGBRAIN.md at launch
+# (Claude via system prompt or SessionStart hook, agy via `agy --agent bigbrain`, whose
+# agent file is a symlink to BIGBRAIN.md). No intro message, no handshake.
+#   pair | open [--dry-run] | hook [--dry-run] | on | off | ask "<msg>" | partner
+#   fallback on|off|status: switch Neon to agy Claude Sonnet 5.5 when Gemini quota is out (bigbrain-fallback)
+LOG="$HOME/.local/state/bigbrain-neon/log"
+BB="$HOME/.config/bigbrain/BIGBRAIN.md"
+mkdir -p "$(dirname "$LOG")"
+log() { printf '%s [%s] %s\n' "$(date '+%F %T')" "${HC_TERMINAL_ID:-?}" "$*" >> "$LOG"; }
+
+me="${HC_TERMINAL_ID:-}"
+NEON_LOOK="$HOME/.config/bigbrain/neon-look"
+if [ -x "$NEON_LOOK" ]; then
+  NEON_ARGV=$(jq -nc --arg cmd "$NEON_LOOK" '[$cmd]')
+else
+  NEON_ARGV='["agy","--agent","bigbrain","--settings","{\"colorScheme\":\"terminal\"}"]'
+fi
+
+valid_id() { [[ "$1" =~ ^[A-Za-z0-9_./-]+$ ]]; }   # terminal ids, incl. remote ones like host/t69
+partner_of() {
+  local p; valid_id "$1" || return 0
+  p=$(hc get "$1" 2>/dev/null | jq -r '.labels["neon.partner"] // empty')
+  if [ -n "$p" ] && ! valid_id "$p"; then log "ignoring malformed partner id"; return 0; fi
+  printf '%s' "$p"
+}
+state_of()   { valid_id "$1" || return 0; hc get "$1" 2>/dev/null | jq -r '.state // empty'; }
+live_partner() {
+  local p; p=$(partner_of "$1")
+  [ -n "$p" ] && [ "$(state_of "$p")" = live ] && printf '%s\n' "$p"
+}
+pane_of() {
+  local i pane
+  for i in $(seq 1 15); do
+    pane=$(herdr-app ls | jq -r --arg t "$1" '.. | objects | select(.terminal? == $t) | .pane' | head -1)
+    [ -n "$pane" ] && { printf '%s\n' "$pane"; return 0; }
+    sleep 0.2
+  done
+  return 1
+}
+brain_body() { sed -e '1{/^---$/!q;}' -e '1,/^---$/d' "$BB"; }   # BIGBRAIN.md minus agy frontmatter
+
+# split Neon in on the right of $me and label both; caller has already checked eligibility
+# Portable non-blocking lock: flock when present (Linux), else an atomic mkdir lock dir with a
+# pid file (macOS has no flock). Stale locks (owner pid dead) are cleaned up. Returns 1 if held.
+LOCK_DIR=
+acquire_lock() {
+  local base="$HOME/.local/state/bigbrain-neon/lock.$me" owner
+  if command -v flock >/dev/null 2>&1; then
+    exec 9>"$base"
+    flock -n 9
+    return
+  fi
+  LOCK_DIR="$base.d"
+  if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+    owner=$(cat "$LOCK_DIR/pid" 2>/dev/null)
+    if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null; then LOCK_DIR=; return 1; fi
+    rm -rf "$LOCK_DIR"
+    mkdir "$LOCK_DIR" 2>/dev/null || { LOCK_DIR=; return 1; }
+  fi
+  echo $$ > "$LOCK_DIR/pid"
+  trap 'release_lock' EXIT
+}
+release_lock() { [ -n "$LOCK_DIR" ] && rm -rf "$LOCK_DIR"; LOCK_DIR=; return 0; }
+
+split_neon() {
+  acquire_lock || return 0
+  _split_neon; local rc=$?
+  release_lock
+  return $rc
+}
+_split_neon() {
+  hc label "$me" bigbrain=1 >/dev/null 2>&1
+  : > "$HOME/.local/state/bigbrain-neon/bigbrain.$me"   # status line flag (cheap file test)
+  live_partner "$me" >/dev/null && { "$HOME/.local/bin/bigbrain-fallback" start "$me" >/dev/null 2>&1 9>&-; return 0; }
+  local pane out n
+  pane=$(pane_of "$me") || { log "no pane found for $me"; return 1; }
+  out=$(herdr-app do pane.split --direction right --pane "$pane" --argv "$NEON_ARGV" 2>>"$LOG") || { log "split failed"; return 1; }
+  n=$(jq -r '.terminal' <<<"$out")
+  [ -n "$n" ] && [ "$n" != null ] || { log "bad split output: $out"; return 1; }
+  hc label "$me" "neon.partner=$n" >/dev/null 2>&1
+  hc label "$n" "neon.partner=$me" >/dev/null 2>&1
+  log "opened $n beside $me"
+  "$HOME/.local/bin/bigbrain-fallback" start "$me" >/dev/null 2>&1 9>&-   # Claude fallback watcher
+}
+
+# `bigbrain` launcher: called from the shell just before it execs claude, so both start together
+cmd_pair() {
+  [ -n "$me" ] || exit 1
+  split_neon
+}
+
+# SessionStart path (resume, /clear, /bigbrain mid-session): only for a top-level claude
+cmd_open() {
+  local dry=0; [ "${1:-}" = "--dry-run" ] && dry=1
+  [ -n "$me" ] || exit 0
+  if [ -z "${BIGBRAIN_NEON_BG:-}" ] && [ $dry = 0 ]; then   # detach so session start never waits
+    BIGBRAIN_NEON_BG=1 setsid nohup "$0" open >/dev/null 2>&1 </dev/null &
+    exit 0
+  fi
+  # Herdr may not have seen claude as foreground yet when SessionStart fires: retry ~6s
+  local info i
+  for i in $(seq 1 30); do
+    info=$(hc get "$me" 2>/dev/null) && jq -e '.foreground.name == "claude" or .status.app == "claude-code"' <<<"$info" >/dev/null && break
+    info=; sleep 0.2
+  done
+  [ -n "$info" ] || { log "open: $me never showed claude as foreground, giving up"; exit 0; }
+  [ "$(jq -r '.parent' <<<"$info")" = null ] || { log "open: $me has a parent (helper), skipping"; exit 0; }
+  if p=$(live_partner "$me"); then
+    [ $dry = 1 ] && echo "no-op: partner $p already live"
+    exit 0
+  fi
+  [ $dry = 1 ] && { echo "would split $me right with ${NEON_ARGV}"; exit 0; }
+  split_neon
+}
+
+cmd_hook() {
+  local dry=0; [ "${1:-}" = "--dry-run" ] && dry=1
+  local on=0
+  # only sessions started by `bigbrain` (env), never a plain `claude` in a
+  # terminal that ran Big Brain before (its stale bigbrain=1 label used to reopen Neon).
+  [ "${BIGBRAIN_ON:-}" = 1 ] && on=1
+  [ $on = 1 ] || exit 0
+  if [ "${BIGBRAIN_LOADED:-}" = 1 ]; then
+    echo "Big Brain mode is ON. BIGBRAIN.md is already in your system prompt and Neon started alongside you. Don't invoke the bigbrain skill or message Neon until a task needs it."
+  else
+    echo "Big Brain mode is ON. This is BIGBRAIN.md, the shared brain you and Neon both run on. Follow it; don't invoke the bigbrain skill or message Neon until a task needs it."
+    echo
+    brain_body
+  fi
+  if [ $dry = 1 ]; then echo "dry-run: would launch 'bigbrain-neon open' detached" >&2; exit 0; fi
+  setsid nohup "$0" open >/dev/null 2>&1 </dev/null &
+  exit 0
+}
+
+cmd_on() {
+  [ -n "$me" ] || { echo "bigbrain-neon: HC_TERMINAL_ID not set" >&2; exit 1; }
+  hc label "$me" bigbrain=1 >/dev/null 2>&1
+  : > "$HOME/.local/state/bigbrain-neon/bigbrain.$me"   # status line flag (cheap file test)
+  pane_palette apply
+  echo "Big Brain ON for $me (opening Neon on the right). Now read $BB and follow it."
+  setsid nohup "$0" open >/dev/null 2>&1 </dev/null &
+}
+
+# Write opus-palette apply|reset to the Claude pane's tty (our stdout is Claude's Bash tool, not the pane). Portable, silent.
+pane_palette() {
+  local pid tty i kids k
+  pid=$(hc get "$me" 2>/dev/null | jq -r '.pid // empty') || return 0
+  [ -n "$pid" ] || return 0
+  tty=
+  for i in 1 2 3 4; do
+    tty=$(ps -o tty= -p "$pid" 2>/dev/null | tr -d ' ')
+    case "$tty" in ""|"?"|"??"|"-") tty=;; *) break;; esac
+    kids=$(ps -A -o pid= -o ppid= 2>/dev/null | awk -v p="$pid" '$2==p{print $1; exit}')
+    [ -n "$kids" ] || return 0
+    pid=$kids
+  done
+  [ -n "$tty" ] || return 0
+  case "$tty" in /dev/*) ;; *) tty="/dev/$tty";; esac
+  [ -w "$tty" ] || return 0
+  "$HOME/.config/bigbrain/opus-palette" "$1" > "$tty" 2>/dev/null || true
+}
+
+cmd_off() {
+  [ -n "$me" ] || { echo "bigbrain-neon: HC_TERMINAL_ID not set" >&2; exit 1; }
+  local p; p=$(partner_of "$me")
+  hc label "$me" bigbrain= >/dev/null 2>&1
+  rm -f "$HOME/.local/state/bigbrain-neon/bigbrain.$me"
+  pane_palette reset
+  "$HOME/.local/bin/bigbrain-fallback" stop "$me" >/dev/null 2>&1
+  hc label "$me" neon.fallback= >/dev/null 2>&1
+  [ -n "$p" ] && hc label "$p" neon.fallback= >/dev/null 2>&1
+  echo "Big Brain OFF for $me"
+  if [ -n "$p" ] && [ "$(state_of "$p")" = live ]; then
+    hc kill "$p" >/dev/null 2>&1; hc rm "$p" >/dev/null 2>&1
+    echo "partner $p closed"
+  else
+    echo "no live partner"
+  fi
+  hc label "$me" neon.partner= >/dev/null 2>&1
+  [ -n "$p" ] && hc label "$p" neon.partner= >/dev/null 2>&1
+  return 0
+}
+
+cmd_ask() {
+  [ -n "$me" ] || { echo "bigbrain-neon: HC_TERMINAL_ID not set" >&2; exit 1; }
+  p=$(live_partner "$me") || { echo "bigbrain-neon: no live partner" >&2; exit 1; }
+  hc send "$p" "$1"
+}
+
+cmd_partner() {
+  [ -n "$me" ] || exit 1
+  p=$(partner_of "$me"); [ -n "$p" ] && echo "$p" || exit 1
+}
+
+c="${1:-}"; shift || true
+case "$c" in
+  pair) cmd_pair ;;
+  hook) cmd_hook "$@" ;;
+  on) cmd_on ;;
+  off) cmd_off ;;
+  open) cmd_open "$@" ;;
+  ask) cmd_ask "$@" ;;
+  partner) cmd_partner ;;
+  fallback) [ $# -eq 0 ] && set -- status; exec "$HOME/.local/bin/bigbrain-fallback" "$@" ;;
+  *) echo "usage: bigbrain-neon pair | hook [--dry-run] | on | off | open [--dry-run] | ask <msg> | partner | fallback on|off|status" >&2; exit 2 ;;
+esac

@@ -1,0 +1,6 @@
+{
+  "name": "bigbrain",
+  "version": "1.0.0",
+  "description": "Big Brain mode: Neon agent whose brain is ~/.config/bigbrain/BIGBRAIN.md",
+  "author": "Big Brain"
+}

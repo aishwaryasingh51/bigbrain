@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# bigbrain-busy on|off   Claude Code hook (Big Brain sessions only, via bigbrain --settings):
+# marks the session busy while a turn runs so the status line shimmers only then.
+# busy file holds the start epoch; the status line treats it as idle after 10 min.
+D="$HOME/.local/state/bigbrain-neon"
+sid=$(jq -r '.session_id // empty' 2>/dev/null)
+[ -n "$sid" ] || exit 0
+case "$sid" in *[!A-Za-z0-9_-]*) exit 0;; esac
+case "${1:-}" in
+  on)  mkdir -p "$D"; date +%s > "$D/busy.$sid" ;;
+  off) rm -f "$D/busy.$sid" ;;
+esac
+exit 0

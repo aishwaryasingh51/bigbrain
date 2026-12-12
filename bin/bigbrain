@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# bigbrain          start Big Brain: Claude Opus here + Neon (agy) on the right, together,
+#                   both loading ~/.config/bigbrain/BIGBRAIN.md at launch (no handshake)
+# bigbrain off      end Big Brain in the current Herdr session (/bigbrain turns it on)
+# bigbrain tui      open (or reattach to) a background Opus+Neon pair and show the TUI here
+BB="$HOME/.config/bigbrain/BIGBRAIN.md"
+OPUS_PALETTE="$HOME/.config/bigbrain/opus-palette"
+case "${1:-}" in
+  tui) shift
+       d="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+       for c in "$d/bigbrain-tui-launch" "$HOME/.local/bin/bigbrain-tui-launch"; do
+         [ -x "$c" ] && exec "$c" "$@"
+       done
+       echo "bigbrain: bigbrain-tui-launch not found" >&2; exit 1 ;;
+  off) (nohup $HOME/.local/bin/bigbrain-sync >/dev/null 2>&1 &) ; exec $HOME/.local/bin/bigbrain-neon off ;;
+esac
+(nohup $HOME/.local/bin/bigbrain-sync >/dev/null 2>&1 &) 2>/dev/null
+if [ -n "${HC_TERMINAL_ID:-}" ]; then
+  $HOME/.local/bin/bigbrain-neon pair || echo "bigbrain: couldn't open Neon (see ~/.local/state/bigbrain-neon/log)" >&2
+else
+  echo "bigbrain: not inside Herdr, starting Claude alone" >&2
+fi
+
+palette_active=0
+reemit_pid=""
+
+cleanup_palette() {
+  [ "$palette_active" -eq 1 ] || return 0
+  palette_active=0
+  if [ -n "$reemit_pid" ]; then
+    kill "$reemit_pid" 2>/dev/null || true
+    wait "$reemit_pid" 2>/dev/null || true
+    reemit_pid=""
+  fi
+  "$OPUS_PALETTE" reset || true
+}
+
+if [ -t 1 ] && [ -x "$OPUS_PALETTE" ]; then
+  palette_active=1
+  trap cleanup_palette EXIT
+  trap 'cleanup_palette; exit 129' HUP
+  trap 'cleanup_palette; exit 143' TERM
+  "$OPUS_PALETTE" apply
+  parent_pid=$$
+  (sleep 1.5 && kill -0 "$parent_pid" 2>/dev/null && "$OPUS_PALETTE" apply) </dev/null 2>/dev/null &
+  reemit_pid=$!
+fi
+
+# Started by `bigbrain tui`: name the session after this terminal, remember it in a label so a
+# reattach finds the same name, and add the TUI's hooks (merged into a private copy of the
+# settings: hook lists concatenate, nothing else changes).
+SETTINGS="$HOME/.config/bigbrain/settings.json"
+if [ -n "${BIGBRAIN_TUI:-}" ] && [ -n "${HC_TERMINAL_ID:-}" ]; then
+  tui_bin="${BIGBRAIN_TUI_BIN:-$(command -v bigbrain-tui)}"
+  session="bb-${HC_TERMINAL_ID//[^A-Za-z0-9_-]/_}"
+  hc label "$HC_TERMINAL_ID" "bigbrain.session=$session" >/dev/null 2>&1
+  merged="$HOME/.local/state/bigbrain/settings.$session.json"
+  hooks_json=""
+  [ -x "$tui_bin" ] && hooks_json=$("$tui_bin" claude-settings "$session" 2>/dev/null) || hooks_json=""
+  if [ -n "$hooks_json" ] && mkdir -p "$(dirname "$merged")" \
+     && (umask 077; jq -s '.[0] as $a | .[1] as $b | $a * {hooks: (reduce (($b.hooks // {}) | keys[]) as $k (($a.hooks // {}); .[$k] = ((.[$k] // []) + $b.hooks[$k])))}' \
+          "$SETTINGS" <(printf '%s' "$hooks_json") > "$merged") 2>/dev/null \
+     && chmod 600 "$merged"; then
+    SETTINGS="$merged"
+  else
+    echo "bigbrain: couldn't add TUI hooks, starting without them" >&2
+  fi
+fi
+
+BIGBRAIN_ON=1 BIGBRAIN_LOADED=1 claude \
+  --plugin-dir "$HOME/.config/bigbrain/opus-look" \
+  --settings "$SETTINGS" \
+  --append-system-prompt "$(sed -e '1{/^---$/!q;}' -e '1,/^---$/d' "$BB")" \
+  "$@"
+rc=$?
+# Opus has exited, so this terminal is no longer a Big Brain session: drop its mark and
+# status-line flag (a later plain `claude` here stays plain). The partner label stays,
+# so `bigbrain off` can still close Neon.
+if [ -n "${HC_TERMINAL_ID:-}" ]; then
+  hc label "$HC_TERMINAL_ID" bigbrain= >/dev/null 2>&1
+  rm -f "$HOME/.local/state/bigbrain-neon/bigbrain.$HC_TERMINAL_ID"
+fi
+exit "$rc"

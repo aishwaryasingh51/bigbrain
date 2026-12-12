@@ -1,0 +1,1 @@
+{"session_id":"s1","hook_event_name":"PostToolUse","tool_name":"Agent","tool_input":{"description":"Find API endpoints","subagent_type":"Explore"},"tool_response":"done","tool_use_id":"toolu_agent1"}

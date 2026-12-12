@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# bigbrain-limb start <name> <model> <brief> | stop <name>
+# The only prompt-free way for Neon to start/stop a visible Herdr worker ("limb").
+# Names/models are validated, the brief is passed as ONE argv element (never eval'd),
+# and `stop` only touches names this script recorded for this terminal.
+me="${HC_TERMINAL_ID:-}"
+[ -n "$me" ] || { echo "bigbrain-limb: HC_TERMINAL_ID not set" >&2; exit 1; }
+printf '%s' "$me" | grep -Eq '^[A-Za-z0-9_./-]+$' || { echo "bigbrain-limb: bad HC_TERMINAL_ID" >&2; exit 1; }
+STATE="$HOME/.local/state/bigbrain"
+REG="$STATE/limbs.${me//\//_}"
+mkdir -p "$STATE" || exit 1
+
+case "${1:-}" in
+  start)
+    [ $# -eq 4 ] || { echo "usage: bigbrain-limb start <name> <model> <brief>" >&2; exit 2; }
+    name="$2"; model="$3"; brief="$4"
+    printf '%s' "$name" | grep -Eq '^[a-z][a-z0-9_-]{0,31}$' || { echo "bigbrain-limb: invalid name (^[a-z][a-z0-9_-]{0,31}\$)" >&2; exit 2; }
+    printf '%s' "$model" | grep -Eq '^[A-Za-z0-9._-]+$' || { echo "bigbrain-limb: invalid model (^[A-Za-z0-9._-]+\$)" >&2; exit 2; }
+    [ -n "$brief" ] || { echo "bigbrain-limb: empty brief" >&2; exit 2; }
+    if hc run --bg --name "$name" agy --model "$model" -i "$brief; report with hc send $me"; then
+      grep -qxF "$name" "$REG" 2>/dev/null || printf '%s\n' "$name" >>"$REG"
+    else
+      exit 1
+    fi
+    ;;
+  stop)
+    [ $# -eq 2 ] || { echo "usage: bigbrain-limb stop <name>" >&2; exit 2; }
+    name="$2"
+    printf '%s' "$name" | grep -Eq '^[a-z][a-z0-9_-]{0,31}$' || { echo "bigbrain-limb: invalid name" >&2; exit 2; }
+    grep -qxF "$name" "$REG" 2>/dev/null || { echo "bigbrain-limb: '$name' was not started by bigbrain-limb from this terminal" >&2; exit 1; }
+    hc kill "$name" >/dev/null 2>&1
+    hc rm "$name" >/dev/null 2>&1
+    grep -vxF "$name" "$REG" >"$REG.tmp" 2>/dev/null; mv "$REG.tmp" "$REG"
+    echo "stopped $name"
+    ;;
+  *) echo "usage: bigbrain-limb start <name> <model> <brief> | stop <name>" >&2; exit 2 ;;
+esac

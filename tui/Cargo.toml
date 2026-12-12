@@ -1,0 +1,31 @@
+[package]
+name = "bigbrain-tui"
+version = "0.1.0"
+edition = "2024"
+description = "Big Brain terminal UI: one chat box, two AI halves, one living brain"
+publish = false
+license = "MIT"
+repository = "https://github.com/aishwaryasingh51/bigbrain"
+
+[lib]
+name = "bigbrain_tui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "bigbrain-tui"
+path = "src/main.rs"
+
+[dependencies]
+ratatui = "0.30.2"
+crossterm = "0.29"
+tachyonfx = "0.25.3"
+clap = { version = "4.6", features = ["derive"] }
+unicode-width = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+notify = "9"
+rodio = { version = "0.23.0", default-features = false, features = ["playback"] }
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

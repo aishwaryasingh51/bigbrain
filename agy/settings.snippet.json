@@ -1,0 +1,28 @@
+{
+  "notifications": true,
+  "showThinking": false,
+  "permissions": {
+    "allow": [
+      "command(bigbrain)",
+      "command(bigbrain-busy)",
+      "command(bigbrain-fallback)",
+      "command(bigbrain-limb)",
+      "command(bigbrain-neon)",
+      "command(bigbrain-sync)",
+      "command(git diff)",
+      "command(git log)",
+      "command(git show)",
+      "command(git status)",
+      "command(hc get)",
+      "command(hc ls)",
+      "command(hc read)",
+      "command(hc wait)",
+      "command(jq)",
+      "command(ls)",
+      "command(pgrep)",
+      "command(shasum)",
+      "command(stat)",
+      "command(wc)"
+    ]
+  }
+}

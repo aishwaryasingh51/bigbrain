@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# neon-look: Gemini brand blue/purple theme for Neon's agy pane in Big Brain mode.
+#
+# agy v1.5.16 validates `colorScheme` against 8 compiled-in schemes (no custom
+# theme JSON loader). Keeping colorScheme="terminal" and sending per-pane
+# OSC 4/10/11/12 palette overrides (supported by Herdr's libghostty-vt engine)
+# themes only this Big Brain pane without affecting Opus or normal agy sessions.
+#
+# Verified Google / Gemini brand hex codes (checked 2026-11-25):
+#   #4285F4  Google Blue / Gemini sparkle gradient start (0%)
+#   #9B72CB  Gemini sparkle gradient mid violet-purple (50%)
+#   #D96570  Gemini sparkle gradient coral-rose end (100%)
+#   #4796E4  google-gemini/gemini-cli GradientColors[0] (primary Gemini blue)
+#   #847ACE  google-gemini/gemini-cli GradientColors[1] (periwinkle-purple)
+#   #AD89EB  Gemini luminous violet accent
+#   #669DF6  Google Material Blue 400 (high-contrast dark-mode Google Blue)
+#   #8AB4F8  Google Material Blue 300 (agy built-in dark theme Accent)
+#   #D7AEFB  Google Material Purple 200 (agy built-in dark theme TaskFg)
+#   #F28B82  Google Material Red 300 (agy built-in dark theme ErrorFg)
+#   #E8F0FE  Google Material Blue 50 (crisp ice-blue primary foreground)
+
+# Single atomic write so OSC sequences cannot interleave with agy output.
+OSC_PALETTE=$'\033]10;#E8F0FE\007'\
+$'\033]11;#141C31\007'\
+$'\033]12;#669DF6\007'\
+$'\033]4;0;#141C31\007'\
+$'\033]4;1;#F28B82\007'\
+$'\033]4;2;#4CC9B0\007'\
+$'\033]4;3;#AD89EB\007'\
+$'\033]4;4;#8AB4F8\007'\
+$'\033]4;5;#D7AEFB\007'\
+$'\033]4;6;#4796E4\007'\
+$'\033]4;7;#C2D7FA\007'\
+$'\033]4;8;#7A9CE0\007'\
+$'\033]4;9;#D96570\007'\
+$'\033]4;10;#72E0C8\007'\
+$'\033]4;11;#C58AF9\007'\
+$'\033]4;12;#669DF6\007'\
+$'\033]4;13;#D7AEFB\007'\
+$'\033]4;14;#78D9EC\007'\
+$'\033]4;15;#E8F0FE\007'
+
+emit_palette() {
+  printf '%s' "$OSC_PALETTE"
+}
+
+# where the "✦ Neon · right hemisphere" header goes. `top` (default on both
+# Linux and macOS so the layout matches across machines): printed above agy
+# like Opus's after the pane reaches its real size (agy has no top-of-pane
+# setting, checked in 1.5.17's changelog and settings keys). A later pane
+# resize makes agy clear the screen and the header goes with it.
+# `footer`: agy's statusLine override (NEON_HEADER=footer), survives resizes.
+NEON_HEADER="${NEON_HEADER:-top}"
+
+if [ -t 1 ]; then
+  if [ "$NEON_HEADER" = top ]; then
+    # pane.split starts at herdr-core's default 120x200 before the viewing client
+    # attaches and resizes it: wait for the real size so agy's first SIGWINCH
+    # redraw doesn't clear the header.
+    # A split can be resized more than once at birth (to half the tab, then again as the
+    # viewer lays it out), so wait until the size has held still for 0.5 s (max ~4 s).
+    prev= still=0
+    for _ in $(seq 1 80); do
+      sz=$(stty size 2>/dev/null)
+      if [ -n "$sz" ] && [ "$sz" != "120 200" ] && [ "$sz" = "$prev" ]; then
+        still=$((still + 1)); [ "$still" -ge 10 ] && break
+      else
+        still=0
+      fi
+      prev=$sz
+      sleep 0.05
+    done
+  fi
+
+  emit_palette
+
+  if [ "$NEON_HEADER" = top ] && [ -x "$HOME/.config/bigbrain/neon-statusline" ]; then
+    # Same sparkle line as the footer version (one source of truth), spaced like Opus's
+    # header: one blank row above it, dim strengths line under it, and agy's own blank
+    # row above its logo below it.
+    printf '\n'
+    "$HOME/.config/bigbrain/neon-statusline" </dev/null
+    printf '\033[38;2;122;156;224mlive search · vision · design\033[0m\n'
+  fi
+
+  # Silent atomic re-emit after 1.5s in case a remote client attached slightly late.
+  parent_pid=$$
+  (sleep 1.5; kill -0 "$parent_pid" 2>/dev/null && emit_palette) </dev/null 2>/dev/null &
+fi
+
+NEON_STATUS="$HOME/.config/bigbrain/neon-statusline"
+[ "$NEON_HEADER" = footer ] || NEON_STATUS=   # top: no second copy in the footer
+# Neon thinks with Gemini 4 Neon (Medium) and hands the doing to Hydrogen (Medium),
+# like a typical agy settings.json; session-only, so plain `agy` keeps its default.
+NEON_NAME="${BIGBRAIN_NEON_AGY_MODEL:-Orchestrator (Neon)}"
+NEON_PLANNER="${BIGBRAIN_NEON_PLANNER:-Gemini 4 Neon (Medium)}"
+NEON_EXECUTOR="${BIGBRAIN_NEON_EXECUTOR:-Gemini 4 Hydrogen (Medium)}"
+NEON_MODEL=$(printf '"model":"%s","orchestrator":{"planner":"%s","executor":"%s"}' "$NEON_NAME" "$NEON_PLANNER" "$NEON_EXECUTOR")
+if [ -x "$NEON_STATUS" ]; then
+  AGY_SETTINGS=$(printf '{"colorScheme":"terminal",%s,"statusLine":{"type":"command","command":"%s","stack_with_default":true}}' "$NEON_MODEL" "$NEON_STATUS")
+else
+  AGY_SETTINGS="{\"colorScheme\":\"terminal\",$NEON_MODEL}"
+fi
+
+exec agy --agent bigbrain --settings "$AGY_SETTINGS" "$@"

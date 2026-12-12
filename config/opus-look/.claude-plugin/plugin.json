@@ -1,0 +1,1 @@
+{ "name": "opus-look", "version": "0.1.0", "description": "Anthropic clay look for the Opus pane in Big Brain mode", "types": "./types/index.d.ts" }

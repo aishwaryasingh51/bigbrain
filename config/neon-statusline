@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# neon-statusline: deterministic Gemini sparkle header rendered by agy's native statusLine.
+# Survives SIGWINCH redraws (\e[2J\e[3J\e[H) without any startup sleep.
+cat >/dev/null
+printf '\033[1;38;2;102;157;246m✦ \033[38;2;102;157;246mN\033[38;2;138;180;248me\033[38;2;173;137;235mo\033[38;2;215;174;251mn\033[0m\033[38;2;194;215;250m · right hemisphere of Big Brain\033[0m\n'

@@ -1,0 +1,51 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Big Brain — Idle</title></head>
+<body>
+<script src="brain-tui.js"></script>
+<script>
+const B = BB, C = BB.COL;
+const brain = B.buildBrain(44, 20);
+// title halo centre in absolute braille sub-pixels (136 cols * 2 = 272 wide, 4 per row)
+const HX = 136, HY = 7.4 * 4;
+const haloDim = function (X, Y) {
+  const dx = (X - HX) / 40, dy = (Y - HY) / 12.5, rho = Math.sqrt(dx * dx + dy * dy);
+  return 0.15 + 0.85 * B.sstep(0.55, 1.0, rho);
+};
+BB.boot(function (g, t) {
+  const breath = 0.5 + 0.5 * Math.sin(t * 1.1);
+  const e = 0.42 * (0.9 + 0.2 * breath);
+  g.glow(68, 16, 66, 24, B.mix(C.orange, C.blue, 0.5), 0.025 + 0.012 * breath);
+  g.glow(57, 16, 34, 15, C.orange, 0.06 + 0.025 * breath);
+  g.glow(79, 16, 34, 15, C.blue, 0.06 + 0.025 * breath);
+  B.vignette(g);
+  B.paintBrain(g, brain, 46, 6, e, e, t, 0, { dim: haloDim });
+  B.particles(g, t, 70, 4, 3, 36, { alpha: 0.32 });
+
+  // flanking status: quiet, two lines each
+  B.wing(g, 41, 14, ['● Opus · ready', '· opus-5.5 · 22% sess'], C.orange, { alphas: [0.8, 0.4] });
+  B.wing(g, 95, 14, ['● Neon · ready', '· gemini-4 · 84% rem'], C.blue, { right: true, alphas: [0.8, 0.4] });
+
+  // wordmark crowning the upper hemispheres, on a soft dark halo
+  g.overlay = function (ctx) {
+    const cx = 720, cy = 7.4 * g.chh;
+    ctx.save(); ctx.translate(cx, cy); ctx.scale(2.1, 0.72);
+    const rg = ctx.createRadialGradient(0, 0, 0, 0, 0, 150);
+    rg.addColorStop(0, 'rgba(11,10,16,0.78)'); rg.addColorStop(0.55, 'rgba(11,10,16,0.5)'); rg.addColorStop(1, 'rgba(11,10,16,0)');
+    ctx.fillStyle = rg; ctx.fillRect(-160, -160, 320, 320); ctx.restore();
+    ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+    ctx.font = '600 54px JetBrainsMono Nerd Font, JetBrains Mono, SF Pro Display, -apple-system, sans-serif';
+    const draw = function (txt, x, align, c1, c2) {
+      ctx.textAlign = align;
+      const gr = ctx.createLinearGradient(0, cy - 26, 0, cy + 26); gr.addColorStop(0, c1); gr.addColorStop(1, c2);
+      ctx.shadowColor = 'rgba(11,10,16,0.95)'; ctx.shadowBlur = 24; ctx.fillStyle = gr; ctx.fillText(txt, x, cy);
+      ctx.shadowBlur = 0; ctx.fillText(txt, x, cy);
+    };
+    draw('Big', cx - 9, 'right', '#F4A382', '#F09372');
+    draw('Brain', cx + 9, 'left', '#9CD4FF', '#7EC4FA');
+  };
+
+  B.chatBox(g, 29, 31, 78, 'Ask Big Brain anything...', { time: t });
+  B.footer(g, 38, ['enter send', '^p peek panes', '^b focus cortex', 'herdr linked']);
+});
+</script>
+</body></html>

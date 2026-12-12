@@ -1,0 +1,152 @@
+{
+ "fps": 60,
+ "duration_s": 42.0,
+ "sample_rate": 48000,
+ "bpm": 120,
+ "pad": [
+  {
+   "frame": 0,
+   "chord": "Dm"
+  },
+  {
+   "frame": 2200,
+   "chord": "Dadd9 (crossfade to f2250)"
+  }
+ ],
+ "sub_pulse": {
+  "start_frame": 660,
+  "every_frames": 30,
+  "dropout_frame": 1710,
+  "dropout_s": 0.5
+ },
+ "tail": {
+  "start_frame": 2250,
+  "end_frame": 2520,
+  "fade_start_frame": 2475
+ },
+ "cues": [
+  {
+   "frame": 210,
+   "time": 3.5,
+   "name": "collision_shimmer",
+   "desc": "Two sparks collide: FM bell cluster plus airy noise shimmer",
+   "pan": "C"
+  },
+  {
+   "frame": 500,
+   "time": 8.3333,
+   "name": "key_taps",
+   "desc": "Soft damped key tap per typed character (46 chars)",
+   "pan": "C",
+   "end_frame": 620,
+   "end_time": 10.3333
+  },
+  {
+   "frame": 660,
+   "time": 11.0,
+   "name": "enter_whoosh",
+   "desc": "Enter snap plus stereo air whoosh",
+   "pan": "L>R"
+  },
+  {
+   "frame": 750,
+   "time": 12.5,
+   "name": "comet_bell_sweep",
+   "desc": "Harmonic bell sweep D5 A5 E6",
+   "pan": "L>R"
+  },
+  {
+   "frame": 960,
+   "time": 16.0,
+   "name": "synapse_ping_1",
+   "desc": "Synapse ping (haiku)",
+   "pan": "L"
+  },
+  {
+   "frame": 1020,
+   "time": 17.0,
+   "name": "synapse_ping_2",
+   "desc": "Synapse ping (sonnet-5.5)",
+   "pan": "C"
+  },
+  {
+   "frame": 1080,
+   "time": 18.0,
+   "name": "synapse_ping_3",
+   "desc": "Synapse ping (flash-lite)",
+   "pan": "R"
+  },
+  {
+   "frame": 1140,
+   "time": 19.0,
+   "name": "morph_swell",
+   "desc": "Downward filter swell",
+   "pan": "C",
+   "end_frame": 1210,
+   "end_time": 20.1667
+  },
+  {
+   "frame": 1470,
+   "time": 24.5,
+   "name": "tab_open_chord",
+   "desc": "Soft Tab click plus warm open chord",
+   "pan": "C"
+  },
+  {
+   "frame": 1725,
+   "time": 28.75,
+   "name": "amber_chime",
+   "desc": "Amber chime",
+   "pan": "C"
+  },
+  {
+   "frame": 1830,
+   "time": 30.5,
+   "name": "confirm_click_1",
+   "desc": "First press click",
+   "pan": "C"
+  },
+  {
+   "frame": 1890,
+   "time": 31.5,
+   "name": "confirm_click_2",
+   "desc": "Second press click",
+   "pan": "C"
+  },
+  {
+   "frame": 1900,
+   "time": 31.6667,
+   "name": "confirm_bell",
+   "desc": "Confirm bell",
+   "pan": "C"
+  },
+  {
+   "frame": 1980,
+   "time": 33.0,
+   "name": "tick_1",
+   "desc": "Crisp tick: 60 fps. Rust.",
+   "pan": "C"
+  },
+  {
+   "frame": 2070,
+   "time": 34.5,
+   "name": "tick_2",
+   "desc": "Crisp tick: Any terminal.",
+   "pan": "C"
+  },
+  {
+   "frame": 2160,
+   "time": 36.0,
+   "name": "tick_3",
+   "desc": "Crisp tick: Zero credentials touched.",
+   "pan": "C"
+  },
+  {
+   "frame": 2250,
+   "time": 37.5,
+   "name": "finale_bloom",
+   "desc": "Warm resolved fifth bloom",
+   "pan": "C"
+  }
+ ]
+}

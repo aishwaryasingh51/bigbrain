@@ -1,0 +1,19 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "^(startup|resume|clear)$",
+        "hooks": [
+          { "type": "command", "command": "$HOME/.local/bin/bigbrain-neon hook", "timeout": 5 }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "($HOME/.local/bin/bigbrain-sync --debounce 600 >/dev/null 2>&1 &)", "timeout": 5 }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "name": "bigbrain-reel",
+  "private": true,
+  "version": "0.0.1",
+  "description": "Big Brain promo reel (Remotion)",
+  "scripts": {
+    "studio": "remotion studio src/index.ts",
+    "test-render": "remotion render src/index.ts Test out/test.mp4 --codec=h264 --crf=16 --pixel-format=yuv420p",
+    "render": "remotion render src/index.ts Reel out/reel.mp4 --codec=h264 --crf=16 --pixel-format=yuv420p",
+    "assets": "python3 ../tools/render-media/reel_assets.py",
+    "typecheck": "tsc --noEmit",
+    "audio": "mkdir -p public/audio && cp spec/audio/soundtrack.wav public/audio/soundtrack.wav",
+    "render:final": "npm run audio && remotion render src/index.ts Reel out/bigbrain-reel.mp4 --codec=h264 --h264-profile=high --crf=15 --pixel-format=yuv420p --audio-codec=aac --audio-bitrate=320k --x264-preset=slow --enforce-audio-track"
+  },
+  "dependencies": {
+    "@remotion/bundler": "^4.0.549",
+    "@remotion/cli": "^4.0.549",
+    "@remotion/google-fonts": "^4.0.549",
+    "@remotion/motion-blur": "^4.0.549",
+    "@remotion/renderer": "^4.0.549",
+    "@remotion/transitions": "^4.0.549",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "remotion": "^4.0.549"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "typescript": "^5.9.0"
+  }
+}

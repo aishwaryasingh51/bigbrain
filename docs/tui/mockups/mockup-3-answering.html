@@ -1,0 +1,57 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Big Brain — Answering</title></head>
+<body>
+<script src="brain-tui.js"></script>
+<script>
+const B = BB, C = BB.COL;
+const mini = B.buildBrain(18, 5, { compact: true });
+BB.boot(function (g, t) {
+  const breath = 0.5 + 0.5 * Math.sin(t * 1.2), e = 0.62 * (0.92 + 0.16 * breath);
+  g.glow(63, 3.5, 14, 4.5, C.orange, 0.1 + 0.04 * breath);
+  g.glow(73, 3.5, 14, 4.5, C.blue, 0.1 + 0.04 * breath);
+  B.vignette(g);
+
+  // compact cortex header: crisp Braille mini-brain, whisper-clean statuses
+  B.paintBrain(g, mini, 59, 1, e, e, t, 0.25);
+  g.textR(55, 3, '● Opus · synced', C.orange, { bold: true });
+  g.text(81, 3, '● Neon · synced', C.blue, { bold: true });
+  for (let c = 12; c < 124; c++) {
+    const f = Math.sin((c - 12) / 111 * Math.PI);
+    g.put(c, 7, '─', B.mix(B.BG, B.mix(C.orange, C.blue, (c - 12) / 111), 0.16 * f + 0.04));
+  }
+
+  // user bubble
+  const W = 92, X = 22;
+  g.box(36, 9, 80, 3, { border: B.dim(C.key, 0.35), fill: C.card });
+  g.text(39, 10, 'you', B.dim(C.key, 0.7), { bold: true });
+  g.text(44, 10, 'Design the Big Brain TUI architecture and verify ToS for both CLIs', C.text);
+
+  // one unified voice with the dual-tone accent rail
+  for (let r = 13; r <= 24; r++) g.put(X, r, '▎', B.mix(C.orange, C.blue, B.sstep(0.3, 0.7, (r - 13) / 11)));
+  const x = X + 3, bone = [236, 228, 238], body = B.dim(C.text, 0.78);
+  g.text(x, 13, 'Big Brain TUI — Agreed Direction', bone, { bold: true });
+  for (let c = 0; c < 34; c++) g.put(x + c, 14, '─', B.mix(B.BG, B.mix(C.orange, C.blue, c / 33), 0.4));
+  const bullet = (r, col, head, lines) => {
+    g.put(x, r, '●', col); g.text(x + 3, r, head, bone, { bold: true });
+    lines.forEach((s, i) => g.text(x + 3, r + 1 + i, s, body));
+  };
+  bullet(16, C.orange, 'Control vs Telemetry plane', [
+    'Unmodified claude + agy binaries run in hidden Herdr panes/PTYs, with zero ANSI',
+    'scraping: Claude hooks + transcripts and agy ACP + transcripts carry the telemetry.']);
+  bullet(20, B.mix(C.orange, C.blue, 0.5), 'Stack', ['Rust + Ratatui + tachyonfx, shipped as a single Herdr-native binary.']);
+  bullet(23, C.blue, 'Adaptive stage', ['Full cortex while idle or thinking, compact header once answers stream.']);
+  g.put(x + 77, 24, '▍', B.dim(C.blueHi, 0.5 + 0.5 * Math.sin(t * 6)));
+
+  // sleek collapsed footer card: authorship folds in here
+  g.box(X, 27, W, 3, { border: B.dim(C.iris, 0.35), fill: C.card });
+  g.put(X + 2, 28, '⚡', [244, 200, 110]);
+  g.text(X + 4, 28, '1 disagreement', B.dim([244, 200, 110], 0.95), { bold: true });
+  g.text(X + 18, 28, '  ·  ', C.faint);
+  g.text(X + 23, 28, 'Opus (arch) + Neon (ToS & UI)', B.dim(C.text, 0.75));
+  g.textR(X + W - 3, 28, '[Tab to expand]', B.dim(C.iris, 0.85));
+
+  B.chatBox(g, 29, 35, 78, 'Follow up or press Tab to inspect where we split...', { time: t });
+  B.footer(g, 40, ['enter send', 'Tab expand split', '^p peek panes', '^b expand cortex', 'herdr linked']);
+});
+</script>
+</body></html>
