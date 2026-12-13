@@ -1,16 +1,21 @@
 #!/usr/bin/env bash
 # bigbrain-tui-launch: the one-command launcher behind `bigbrain tui`.
-# Run inside Herdr. Reattaches to the one live Opus+Neon pair, or creates it in a background
-# tab of the current space, then runs the TUI here as a child so its exit code can be acted on:
+# Run inside Herdr. Attaches to an Opus+Neon pair (picker at a terminal, see docs/specs/pair-picker.md),
+# or creates one in a background tab of the current space, then runs the TUI here as a child so its
+# exit code can be acted on:
 #   0  = detach (leave the pair running)     42 = tear the pair down (kill + rm both halves)
 # Session continuity: the Opus launcher (`bigbrain`, run with BIGBRAIN_TUI=1) names the session
 # bb-<opus terminal id>, installs the TUI's Claude hooks for that name, and stores it in the label
 # bigbrain.session on Opus. A reattach reads the same label back, so hooks and TUI always agree.
+# Flags: --new | --attach <opus-id> | --list-json (internal) | --close <opus-id> (internal)
 # Env (all optional): BIGBRAIN_BIN (Opus launcher), BIGBRAIN_NEON (pairing helper, for `off`),
 #   BIGBRAIN_TUI_BIN (the bigbrain-tui binary), BIGBRAIN_FALLBACK_BIN, BIGBRAIN_TUI_LOCK_WAIT (secs, 90),
-#   BIGBRAIN_TUI_LOCK_STALE (secs, 120), BIGBRAIN_TUI_UP_WAIT (secs to wait for both halves, 90).
+#   BIGBRAIN_TUI_LOCK_STALE (secs, 120), BIGBRAIN_TUI_UP_WAIT (secs to wait for both halves, 90),
+#   BIGBRAIN_OPUS_TERM (attach target; --attach wins, --new ignores it),
+#   BIGBRAIN_TUI_FORCE_TTY (1|0: override terminal detection, for tests).
 set -u
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+self="$here/${BASH_SOURCE[0]##*/}"
 BB_BIN="${BIGBRAIN_BIN:-$here/bigbrain}"
 NEON_BIN="${BIGBRAIN_NEON:-$here/bigbrain-neon}"
 FALLBACK_BIN="${BIGBRAIN_FALLBACK_BIN:-$here/bigbrain-fallback}"
@@ -25,14 +30,35 @@ LOCK="$STATE/tui-launch.lock"
 LOCK_WAIT="${BIGBRAIN_TUI_LOCK_WAIT:-90}"
 LOCK_STALE="${BIGBRAIN_TUI_LOCK_STALE:-120}"
 UP_WAIT="${BIGBRAIN_TUI_UP_WAIT:-90}"
-TAB_NAME="bigbrain-pair"
 
 die() { echo "bigbrain tui: $*" >&2; exit 1; }
 valid_id() { [[ "$1" =~ ^[A-Za-z0-9_./-]+$ ]]; }
 
+# ---- arguments ----
+MODE=run; NEW=0; ATTACH=""; CLOSE_ID=""; LIST_SET=0; CLOSE_SET=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --list-json) LIST_SET=1; MODE=list ;;
+    --new) NEW=1 ;;
+    --attach) [ $# -ge 2 ] || die "--attach needs an opus id"; ATTACH="$2"; shift ;;
+    --close) [ $# -ge 2 ] || die "--close needs an opus id"; MODE=close; CLOSE_SET=1; CLOSE_ID="$2"; shift ;;
+    *) die "unknown argument: $1" ;;
+  esac
+  shift
+done
+if [ "$LIST_SET" = 1 ] || [ "$CLOSE_SET" = 1 ]; then
+  [ "$LIST_SET" = 1 ] && [ "$CLOSE_SET" = 1 ] && die "--list-json and --close cannot be combined"
+  [ "$NEW" = 1 ] || [ -n "$ATTACH" ] && die "--list-json / --close cannot be combined with --new or --attach"
+fi
+[ "$NEW" = 1 ] && [ -n "$ATTACH" ] && die "--new and --attach cannot be used together"
+[ -n "$ATTACH" ] && { valid_id "$ATTACH" || die "--attach: unexpected opus id"; }
+[ "$MODE" = close ] && { valid_id "$CLOSE_ID" || die "--close: unexpected opus id"; }
+
 [ -n "${HC_TERMINAL_ID:-}" ] || die "not inside Herdr (HC_TERMINAL_ID is not set). Open a Herdr terminal and run 'bigbrain tui' there."
 valid_id "$HC_TERMINAL_ID" || die "unexpected terminal id"
-[ -n "$TUI_BIN" ] && [ -x "$TUI_BIN" ] || die "bigbrain-tui not found (build it in tui/ with 'cargo build --release', or set BIGBRAIN_TUI_BIN)"
+if [ "$MODE" = run ]; then
+  [ -n "$TUI_BIN" ] && [ -x "$TUI_BIN" ] || die "bigbrain-tui not found (build it in tui/ with 'cargo build --release', or set BIGBRAIN_TUI_BIN)"
+fi
 mkdir -p "$STATE" || die "cannot create $STATE"
 
 # ---- lock: mkdir-based (portable). Stale = owner pid dead, or no pid file and the dir is older than LOCK_STALE ----
@@ -77,40 +103,216 @@ acquire_lock() {
   done
 }
 
+pairs_f=""; pick_f=""
+cleanup() { release_lock; [ -n "$pairs_f" ] && rm -f "$pairs_f"; [ -n "$pick_f" ] && rm -f "$pick_f"; return 0; }
+trap 'cleanup' EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM HUP
+
 # ---- discovery ----
-# Prints "opus neon" for each live pair: an Opus (not agy) terminal whose neon.partner is a live
-# terminal that points back at it.
-find_pairs() {
-  local ids t info p pinfo
+label_of() { hc get "$1" 2>/dev/null | jq -r --arg k "$2" '.labels[$k] // empty'; }
+
+# Prints one line per thing found (this terminal is never listed):
+#   "pair <opus> <neon>"   live reciprocal pair
+#   "broken <opus> <neon|->"  Opus (bigbrain=1 or neon.partner set, not agy) whose partner is gone / not reciprocal
+#   "bneon <opus> <neon>"  live Neon (agy) whose neon.partner Opus is gone
+scan() {
+  local ids t info p bb app pinfo cms fresh
   ids=$(hc ls --json 2>/dev/null | jq -r '.terminals[]? | select(.state == "live") | .address') || return 0
+  for t in $ids; do
+    valid_id "$t" || continue
+    [[ "$t" == */* ]] && continue   # remote-machine ids are not ours
+    [ "$t" = "$HC_TERMINAL_ID" ] && continue
+    info=$(hc get "$t" 2>/dev/null) || continue
+    app=$(jq -r '.status.app // ""' <<<"$info")
+    p=$(jq -r '.labels["neon.partner"] // empty' <<<"$info")
+    bb=$(jq -r '.labels.bigbrain // empty' <<<"$info")
+    if [ "$app" = antigravity ]; then
+      [ -n "$p" ] && valid_id "$p" || continue
+      [ "$p" = "$HC_TERMINAL_ID" ] && continue
+      pinfo=$(hc get "$p" 2>/dev/null) || pinfo=""
+      if [ -z "$pinfo" ] || [ "$(jq -r '.state // empty' <<<"$pinfo")" != live ]; then echo "bneon $p $t"; fi
+      continue
+    fi
+    [ -n "$p" ] || [ -n "$bb" ] || continue
+    cms=$(jq -r '.created_ms | if type == "number" then floor else empty end' <<<"$info" 2>/dev/null)
+    fresh=0
+    if [ -n "$cms" ] && [ $(( $(date +%s) - cms / 1000 )) -lt 15 ]; then fresh=1; fi
+    if [ -n "$p" ] && valid_id "$p"; then
+      [ "$p" = "$HC_TERMINAL_ID" ] && continue
+      pinfo=$(hc get "$p" 2>/dev/null) || pinfo=""
+      if [ -n "$pinfo" ] && [ "$(jq -r '.state // empty' <<<"$pinfo")" = live ]; then
+        if [ "$(jq -r '.labels["neon.partner"] // empty' <<<"$pinfo")" = "$t" ]; then echo "pair $t $p"; elif [ $fresh = 0 ]; then echo "broken $t $p"; fi
+      else
+        [ $fresh = 0 ] && echo "broken $t -"
+      fi
+    else
+      [ $fresh = 0 ] && echo "broken $t -"
+    fi
+  done
+}
+# Prints "opus neon" for each live pair.
+find_pairs() { scan | awk '$1 == "pair" {print $2, $3}'; }
+
+LS_CACHE='{}'
+row_json() { # opus neon("" = none) broken(true|false) primary-terminal-id
+  local info
+  info=$(hc get "$4" 2>/dev/null) || info=""
+  jq -e . >/dev/null 2>&1 <<<"$info" || info='{}'
+  jq -nc --arg opus "$1" --arg neon "$2" --argjson broken "$3" --arg prim "$4" \
+    --argjson now "$(date +%s)" --argjson ls "$LS_CACHE" --argjson info "$info" '
+    ([($ls.spaces // [])[]? as $s | ($s.tabs // [])[]? as $t | ($t.terminals // [])[]?
+        | select(.terminal == $prim) | {space: ($s.name // ""), tab: ($t.name // "")}][0] // {space: "", tab: ""}) as $loc
+    | ($info.status.state // "unknown") as $st
+    | ($info.status_ms // $info.status.status_ms // null) as $ms
+    | {opus: $opus,
+       neon: (if $neon == "" then null else $neon end),
+       kind: (if ($info.labels["bigbrain.kind"] // "") == "tui" then "tui" else "panes" end),
+       space: $loc.space, tab: $loc.tab,
+       cwd: ($info.foreground.cwd // $info.cwd // ""),
+       state: (if ($st | IN("working","blocked","idle","done")) then $st else "unknown" end),
+       idle_secs: (if ($ms | type) == "number" then ([($now - ($ms / 1000)), 0] | max | floor) else null end),
+       session: ($info.labels["bigbrain.session"] // null),
+       broken: $broken}'
+}
+list_json() {
+  LS_CACHE=$(herdr-app ls 2>/dev/null | jq -c . 2>/dev/null) || LS_CACHE=""
+  [ -n "$LS_CACHE" ] || LS_CACHE='{}'
+  scan | while read -r kind a b; do
+    case "$kind" in
+      pair) row_json "$a" "$b" false "$a" ;;
+      broken) [ "$b" = - ] && b=""; row_json "$a" "$b" true "$a" ;;
+      bneon) row_json "$a" "$b" true "$b" ;;
+    esac
+  done | jq -sc 'unique_by(.opus) | sort_by(.idle_secs // 1e18)'
+}
+
+# ---- list-json mode (no lock) ----
+if [ "$MODE" = list ]; then
+  list_json
+  exit 0
+fi
+
+# ---- teardown helpers ----
+teardown_pair() { # opus neon session
+  # Re-verify right before killing: ids were captured earlier and the panes may have changed since.
+  local opus=$1 neon=$2 session=$3 why=""
+  if [ "$opus" = "$HC_TERMINAL_ID" ] || [ "$neon" = "$HC_TERMINAL_ID" ]; then why="a pair id is this TUI's own terminal"
+  elif [ -z "$(hc get "$opus" 2>/dev/null)" ]; then
+    # Opus is already gone: close Neon only if it still says it belongs to that Opus
+    if [ "$(label_of "$neon" neon.partner)" = "$opus" ]; then
+      echo "bigbrain tui: Opus ($opus) is gone; closing its Neon ($neon)" >&2
+      hc kill "$neon" >/dev/null 2>&1; hc rm "$neon" >/dev/null 2>&1
+      [[ "$session" =~ ^[A-Za-z0-9_-]+$ ]] && rm -f "$HOME/.local/state/bigbrain/settings.$session.json"
+      return 0
+    fi
+    why="Opus ($opus) is gone and $neon is no longer its Neon"
+  elif [ "$(label_of "$opus" neon.partner)" != "$neon" ]; then why="Opus ($opus) is no longer paired with $neon"
+  elif [ "$(label_of "$opus" bigbrain.session)" != "$session" ]; then why="Opus ($opus) no longer has session $session"
+  fi
+  if [ -n "$why" ]; then echo "bigbrain tui: not closing anything: $why" >&2; return 0; fi
+  echo "bigbrain tui: closing the pair ($opus + $neon)" >&2
+  "$FALLBACK_BIN" stop "$opus" >/dev/null 2>&1
+  # `off` works on $HC_TERMINAL_ID, which from here is the TUI pane, so aim it at Opus explicitly
+  HC_TERMINAL_ID="$opus" "$NEON_BIN" off >/dev/null 2>&1
+  hc label "$opus" bigbrain.session= neon.partner= neon.fallback= bigbrain= bigbrain.kind= >/dev/null 2>&1
+  hc label "$neon" neon.partner= neon.fallback= >/dev/null 2>&1
+  hc kill "$neon" >/dev/null 2>&1; hc rm "$neon" >/dev/null 2>&1
+  hc kill "$opus" >/dev/null 2>&1; hc rm "$opus" >/dev/null 2>&1
+  [[ "$session" =~ ^[A-Za-z0-9_-]+$ ]] && rm -f "$HOME/.local/state/bigbrain/settings.$session.json"
+  return 0
+}
+
+# --close <opus-id>: lock held by the caller. Handles reciprocal pair, broken Opus, lone Neon(s), or no-op.
+close_by_opus() {
+  local opus=$1 info app p pinfo bb t ids found=0 session
+  [ "$opus" = "$HC_TERMINAL_ID" ] && { echo "bigbrain tui: not closing anything: $opus is this terminal" >&2; return 0; }
+  info=$(hc get "$opus" 2>/dev/null) || info=""
+  if [ -n "$info" ] && [ "$(jq -r '.state // empty' <<<"$info")" = live ]; then
+    app=$(jq -r '.status.app // ""' <<<"$info")
+    p=$(jq -r '.labels["neon.partner"] // empty' <<<"$info")
+    bb=$(jq -r '.labels.bigbrain // empty' <<<"$info")
+    if [ "$app" = antigravity ]; then echo "bigbrain tui: not closing anything: $opus is a Neon, not an Opus" >&2; return 0; fi
+    if [ "$p" = "$HC_TERMINAL_ID" ]; then echo "bigbrain tui: not closing anything: $opus is paired with this terminal" >&2; return 0; fi
+    if [ -n "$p" ] && valid_id "$p" && [ "$p" != "$HC_TERMINAL_ID" ]; then
+      pinfo=$(hc get "$p" 2>/dev/null) || pinfo=""
+      if [ -n "$pinfo" ] && [ "$(jq -r '.state // empty' <<<"$pinfo")" = live ] \
+         && [ "$(jq -r '.labels["neon.partner"] // empty' <<<"$pinfo")" = "$opus" ]; then
+        session=$(jq -r '.labels["bigbrain.session"] // empty' <<<"$info")
+        teardown_pair "$opus" "$p" "$session"
+        return 0
+      fi
+    fi
+    if [ -n "$p" ] || [ -n "$bb" ]; then
+      echo "bigbrain tui: closing broken Opus ($opus)" >&2
+      session=$(jq -r '.labels["bigbrain.session"] // empty' <<<"$info")
+      "$FALLBACK_BIN" stop "$opus" >/dev/null 2>&1
+      hc label "$opus" bigbrain.session= neon.partner= neon.fallback= bigbrain= bigbrain.kind= >/dev/null 2>&1
+      [[ "$session" =~ ^[A-Za-z0-9_-]+$ ]] && rm -f "$HOME/.local/state/bigbrain/settings.$session.json"
+      hc kill "$opus" >/dev/null 2>&1; hc rm "$opus" >/dev/null 2>&1
+      return 0
+    fi
+    echo "bigbrain tui: not closing anything: $opus has no Big Brain labels" >&2
+    return 0
+  fi
+  # Opus is gone: close any live Neon (agy) that still points at it
+  ids=$(hc ls --json 2>/dev/null | jq -r '.terminals[]? | select(.state == "live") | .address')
   for t in $ids; do
     valid_id "$t" || continue
     [ "$t" = "$HC_TERMINAL_ID" ] && continue
     info=$(hc get "$t" 2>/dev/null) || continue
-    p=$(jq -r 'select((.status.app // "") != "antigravity") | .labels["neon.partner"] // empty' <<<"$info")
-    [ -n "$p" ] && valid_id "$p" || continue
-    [ "$p" = "$HC_TERMINAL_ID" ] && continue
-    pinfo=$(hc get "$p" 2>/dev/null) || continue
-    [ "$(jq -r '.state // empty' <<<"$pinfo")" = live ] || continue
-    [ "$(jq -r '.labels["neon.partner"] // empty' <<<"$pinfo")" = "$t" ] || continue
-    echo "$t $p"
+    [ "$(jq -r '.status.app // ""' <<<"$info")" = antigravity ] || continue
+    [ "$(jq -r '.labels["neon.partner"] // empty' <<<"$info")" = "$opus" ] || continue
+    echo "bigbrain tui: Opus ($opus) is gone; closing its Neon ($t)" >&2
+    hc kill "$t" >/dev/null 2>&1; hc rm "$t" >/dev/null 2>&1
+    found=1
   done
+  [ "$found" = 1 ] || echo "bigbrain tui: $opus is already closed" >&2
+  return 0
 }
-label_of() { hc get "$1" 2>/dev/null | jq -r --arg k "$2" '.labels[$k] // empty'; }
+
+if [ "$MODE" = close ]; then
+  acquire_lock || die "another 'bigbrain tui' is busy (lock $LOCK); try again in a moment"
+  close_by_opus "$CLOSE_ID"
+  release_lock
+  exit 0
+fi
+
+# ---- creation ----
+tab_exists() { # space name  (reads herdr-app ls JSON on stdin)
+  jq -e --arg sp "$1" --arg n "$2" \
+    '[.spaces[]? | select($sp == "" or .id == $sp or .name == $sp) | .tabs[]? | select(.name == $n)] | length > 0' >/dev/null 2>&1
+}
 
 create_pair() {
-  local space argv req out opus made i pair
+  local space argv req out opus made i pair name base lsj tabid
   space=$(label_of "$HC_TERMINAL_ID" herdr.space)
+  base=${PWD##*/}; [ -n "$base" ] || base=bigbrain
+  name="bb · $base"
+  lsj=$(herdr-app ls 2>/dev/null)
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    tab_exists "$space" "$name" <<<"$lsj" || break
+    name="bb · $base · $(printf '%03x' $((RANDOM % 4096)))"
+  done
   argv=$(jq -nc --arg bb "$BB_BIN" --arg tui "$TUI_BIN" '["env","BIGBRAIN_TUI=1",("BIGBRAIN_TUI_BIN=" + $tui),$bb]')
-  req=$(jq -nc --arg name "$TAB_NAME" --arg space "$space" --arg folder "$PWD" --argjson argv "$argv" \
+  req=$(jq -nc --arg name "$name" --arg space "$space" --arg folder "$PWD" --argjson argv "$argv" \
     '{name:$name, folder:$folder, argv:$argv, focus:false} + (if $space != "" then {space:$space} else {} end)')
   out=$(herdr-app do tab.new "$req") || die "could not open the background tab"
   opus=$(jq -r '[.. | objects | .terminal? // empty][0] // empty' <<<"$out" 2>/dev/null)
   made=$opus   # only an id tab.new itself reported counts as created by this run
-  if [ -z "$opus" ]; then   # fall back to looking the tab up by name
-    opus=$(herdr-app ls | jq -r --arg n "$TAB_NAME" '[.spaces[]?.tabs[]? | select(.name == $n) | .terminals[0].terminal][-1] // empty')
+  if [ -z "$opus" ]; then
+    # look the tab up by the id tab.new returned; never by a name that other tabs share
+    tabid=$(jq -r '[.. | objects | ((.tab_id? // empty), (.tab? | if type == "object" then .id? elif type == "string" then . else empty end))] | map(select(. != null))[0] // empty' <<<"$out" 2>/dev/null)
+    if [ -n "$tabid" ]; then
+      opus=$(herdr-app ls 2>/dev/null | jq -r --arg id "$tabid" '[.spaces[]?.tabs[]? | select((.id // .tab_id // "") == $id) | .terminals[0].terminal][0] // empty')
+      [ -n "$opus" ] && made=$opus
+    fi
+  fi
+  if [ -z "$opus" ]; then   # last resort: by name, only if exactly one tab has it
+    opus=$(herdr-app ls 2>/dev/null | jq -r --arg n "$name" '[.spaces[]?.tabs[]? | select(.name == $n)] | if length == 1 then .[0].terminals[0].terminal else empty end')
   fi
   [ -n "$opus" ] && valid_id "$opus" || die "could not find the new Opus terminal"
+  hc label "$opus" bigbrain.kind=tui >/dev/null 2>&1
   for i in $(seq 1 "$UP_WAIT"); do
     pair=$(find_pairs | awk -v o="$opus" '$1 == o' | head -1)
     [ -n "$pair" ] && break
@@ -121,7 +323,7 @@ create_pair() {
     local sess ids t
     sess=$(label_of "$opus" bigbrain.session)
     if [ -n "$made" ] && [ "$made" = "$opus" ] && [ "$opus" != "$HC_TERMINAL_ID" ] \
-       && herdr-app ls 2>/dev/null | jq -e --arg n "$TAB_NAME" --arg o "$opus" \
+       && herdr-app ls 2>/dev/null | jq -e --arg n "$name" --arg o "$opus" \
             '[.spaces[]?.tabs[]? | select(.name == $n) | .terminals[]?.terminal] | index($o) != null' >/dev/null 2>&1 \
        && { [ -z "$sess" ] || [ "$sess" = "bb-${opus//[^A-Za-z0-9_-]/_}" ]; }; then
       echo "bigbrain tui: Neon did not come up within ${UP_WAIT}s; closing the lone Opus ($opus) this run created" >&2
@@ -141,23 +343,112 @@ create_pair() {
   echo "$pair"
 }
 
-trap 'release_lock' EXIT
-trap 'release_lock; exit 130' INT
-trap 'release_lock; exit 143' TERM HUP
-acquire_lock || die "another 'bigbrain tui' is starting a pair (lock $LOCK); try again in a moment"
-
-pairs=$(find_pairs)
-n=$(printf '%s' "$pairs" | grep -c .)
-if [ "$n" -gt 1 ]; then
+# Create under the lock. Prints the new "opus neon" line.
+locked_create() {
+  local r
+  acquire_lock || die "another 'bigbrain tui' is starting a pair (lock $LOCK); try again in a moment"
+  r=$(create_pair) || { release_lock; exit 1; }
   release_lock
-  echo "bigbrain tui: found $n live Opus+Neon pairs, refusing to guess:" >&2
-  printf '%s\n' "$pairs" | sed 's/^/  opus+neon: /' >&2
-  die "close the extra pairs (hc kill + hc rm) or run the TUI by hand with BIGBRAIN_OPUS_TERM"
-elif [ "$n" -eq 1 ]; then
-  pair="$pairs"; echo "bigbrain tui: reattaching to $pair" >&2
-else
-  pair=$(create_pair) || { release_lock; exit 1; }
+  echo "$r"
+}
+
+is_tty() {
+  case "${BIGBRAIN_TUI_FORCE_TTY:-}" in 1) return 0 ;; 0) return 1 ;; esac
+  [ -t 0 ] && [ -t 1 ]
+}
+
+# This terminal's Herdr space name, resolved like the rows' space values.
+my_space() {
+  local s
+  local lsj lbl
+  lsj=$(herdr-app ls 2>/dev/null)
+  s=$(jq -r --arg t "$HC_TERMINAL_ID" '[.spaces[]? as $s | ($s.tabs // [])[]? | select(any(.terminals[]?; .terminal == $t)) | $s.name][0] // empty' <<<"$lsj" 2>/dev/null)
+  if [ -z "$s" ]; then   # the herdr.space label holds the space id: map it to a name, never return the raw id
+    lbl=$(label_of "$HC_TERMINAL_ID" herdr.space)
+    [ -n "$lbl" ] && s=$(jq -r --arg l "$lbl" '[.spaces[]? | select(.id == $l) | .name][0] // empty' <<<"$lsj" 2>/dev/null)
+  fi
+  printf '%s' "$s"
+}
+
+# ---- choose a pair ----
+pair=""
+target=""
+if [ "$NEW" = 0 ]; then
+  if [ -n "$ATTACH" ]; then target="$ATTACH"
+  elif [ -n "${BIGBRAIN_OPUS_TERM:-}" ]; then target="$BIGBRAIN_OPUS_TERM"
+  fi
 fi
+
+if [ "$NEW" = 1 ]; then
+  pair=$(locked_create) || exit 1
+elif [ -n "$target" ]; then
+  valid_id "$target" || die "unexpected opus id: $target"
+  pair=$(find_pairs | awk -v o="$target" '$1 == o' | head -1)
+  [ -n "$pair" ] || die "$target is not a live Opus+Neon pair"
+  echo "bigbrain tui: attaching to $pair" >&2
+else
+  shown=0
+  while :; do
+    json=$(list_json)
+    nlive=$(jq '[.[] | select(.broken | not)] | length' <<<"$json" 2>/dev/null || echo 0)
+    nbroken=$(jq '[.[] | select(.broken)] | length' <<<"$json" 2>/dev/null || echo 0)
+    tty=0; is_tty && tty=1
+    if [ "$shown" = 0 ] && [ "$nlive" -eq 0 ] && { [ "$nbroken" -eq 0 ] || [ "$tty" = 0 ]; }; then
+      # nothing live: create, re-checking inside the lock so concurrent launches make exactly one pair
+      acquire_lock || die "another 'bigbrain tui' is starting a pair (lock $LOCK); try again in a moment"
+      if [ -z "$(find_pairs)" ]; then
+        pair=$(create_pair) || { release_lock; exit 1; }
+        release_lock; break
+      fi
+      release_lock; continue
+    fi
+    if [ "$tty" = 0 ]; then
+      if [ "$nlive" -eq 1 ]; then
+        pair=$(jq -r '.[] | select(.broken | not) | "\(.opus) \(.neon)"' <<<"$json")
+        echo "bigbrain tui: reattaching to $pair" >&2; break
+      fi
+      echo "bigbrain tui: found $nlive live Opus+Neon pairs, refusing to guess:" >&2
+      jq -r '.[] | select(.broken | not) | "  opus \(.opus) + neon \(.neon)  \(.space) / \(.tab)  \(.cwd)"' <<<"$json" >&2
+      die "choose one: --new, --attach <opus-id>, or BIGBRAIN_OPUS_TERM=<opus-id> (or run it at a terminal for the picker)"
+    fi
+    # ---- picker: NO lock held while it is on screen ----
+    [ -n "$pairs_f" ] || pairs_f=$(mktemp "${TMPDIR:-/tmp}/bb-pairs.XXXXXX") || die "cannot create temp file"
+    [ -n "$pick_f" ] || pick_f=$(mktemp "${TMPDIR:-/tmp}/bb-pick.XXXXXX") || die "cannot create temp file"
+    printf '%s\n' "$json" > "$pairs_f"; : > "$pick_f"
+    export BIGBRAIN_TUI_LAUNCH="$self"
+    "$TUI_BIN" pick --pairs "$pairs_f" --pick-out "$pick_f" --space "$(my_space)" --cwd "$PWD"
+    prc=$?
+    if [ "$prc" -ne 0 ]; then
+      echo "bigbrain tui: the picker could not run (exit $prc)" >&2
+      exit "$prc"
+    fi
+    action=$(jq -r '.action // empty' "$pick_f" 2>/dev/null) || action=""
+    popus=$(jq -r '.opus // empty' "$pick_f" 2>/dev/null) || popus=""
+    case "$action" in
+      new)
+        pair=$(locked_create) || exit 1; break ;;
+      attach|close)
+        in_list() { jq -e --arg o "$popus" --arg a "$action" 'any(.[]; .opus == $o and ($a == "close" or (.broken | not)))' >/dev/null 2>&1 <<<"$json"; }
+        if valid_id "$popus" && ! in_list; then json=$(list_json); fi   # may have appeared during the picker's live refresh
+        if ! valid_id "$popus" || ! in_list; then
+          echo "bigbrain tui: that choice ($action ${popus:-?}) was not in the list; showing the picker again" >&2
+          shown=1; continue
+        fi
+        if [ "$action" = close ]; then
+          "$self" --close "$popus"
+          shown=1; continue
+        fi
+        pair=$(find_pairs | awk -v o="$popus" '$1 == o' | head -1)
+        if [ -z "$pair" ]; then
+          echo "bigbrain tui: $popus is no longer a live pair; showing the picker again" >&2
+          shown=1; continue
+        fi
+        break ;;
+      *) exit 0 ;;   # quit, or a missing / empty / invalid choice
+    esac
+  done
+fi
+
 opus=${pair%% *}; neon=${pair##* }
 session=$(label_of "$opus" bigbrain.session)
 if [ -z "$session" ]; then   # pair made by a plain `bigbrain`: no TUI hooks, but the TUI can still watch it
@@ -166,35 +457,12 @@ if [ -z "$session" ]; then   # pair made by a plain `bigbrain`: no TUI hooks, bu
 fi
 release_lock
 
-teardown() {
-  # Re-verify right before killing: ids were captured at start and the panes may have changed since.
-  local why=""
-  if [ "$opus" = "$HC_TERMINAL_ID" ] || [ "$neon" = "$HC_TERMINAL_ID" ]; then why="a pair id is this TUI's own terminal"
-  elif [ -z "$(hc get "$opus" 2>/dev/null)" ]; then
-    # Opus is already gone: close Neon only if it still says it belongs to that Opus
-    if [ "$(label_of "$neon" neon.partner)" = "$opus" ]; then
-      echo "bigbrain tui: Opus ($opus) is gone; closing its Neon ($neon)" >&2
-      hc kill "$neon" >/dev/null 2>&1; hc rm "$neon" >/dev/null 2>&1
-      [[ "$session" =~ ^[A-Za-z0-9_-]+$ ]] && rm -f "$HOME/.local/state/bigbrain/settings.$session.json"
-      return 0
-    fi
-    why="Opus ($opus) is gone and $neon is no longer its Neon"
-  elif [ "$(label_of "$opus" neon.partner)" != "$neon" ]; then why="Opus ($opus) is no longer paired with $neon"
-  elif [ "$(label_of "$opus" bigbrain.session)" != "$session" ]; then why="Opus ($opus) no longer has session $session"
-  fi
-  if [ -n "$why" ]; then echo "bigbrain tui: not closing anything: $why" >&2; return 0; fi
-  echo "bigbrain tui: closing the pair ($opus + $neon)" >&2
-  "$FALLBACK_BIN" stop "$opus" >/dev/null 2>&1
-  # `off` works on $HC_TERMINAL_ID, which from here is the TUI pane, so aim it at Opus explicitly
-  HC_TERMINAL_ID="$opus" "$NEON_BIN" off >/dev/null 2>&1
-  hc label "$opus" bigbrain.session= neon.partner= neon.fallback= bigbrain= >/dev/null 2>&1
-  hc label "$neon" neon.partner= neon.fallback= >/dev/null 2>&1
-  hc kill "$neon" >/dev/null 2>&1; hc rm "$neon" >/dev/null 2>&1
-  hc kill "$opus" >/dev/null 2>&1; hc rm "$opus" >/dev/null 2>&1
-  [[ "$session" =~ ^[A-Za-z0-9_-]+$ ]] && rm -f "$HOME/.local/state/bigbrain/settings.$session.json"
-}
-
 BIGBRAIN_OPUS_TERM="$opus" BIGBRAIN_NEON_TERM="$neon" "$TUI_BIN" --watch "$session" --relay "$opus"
 rc=$?
-if [ "$rc" -eq 42 ]; then teardown; exit 0; fi
+if [ "$rc" -eq 42 ]; then
+  LOCK_WAIT=5; acquire_lock   # best effort: tear down even if the lock is busy
+  teardown_pair "$opus" "$neon" "$session"
+  release_lock
+  exit 0
+fi
 exit "$rc"
