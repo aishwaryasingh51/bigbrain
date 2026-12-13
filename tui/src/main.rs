@@ -163,6 +163,8 @@ enum Cmd {
     Hook { session: String },
     /// Print Claude Code settings JSON (hooks only) for `claude --settings`
     ClaudeSettings { session: String },
+    /// Pair picker for the launcher: list pairs, write the choice JSON to --pick-out
+    Pick(bigbrain_tui::picker::PickArgs),
     /// Play one sound cue and exit (manual check)
     #[command(hide = true)]
     SoundTest { cue: SoundArg },
@@ -319,6 +321,9 @@ fn main() -> io::Result<()> {
             }
         }
         return Ok(());
+    }
+    if let Some(Cmd::Pick(args)) = &cli.cmd {
+        std::process::exit(bigbrain_tui::picker::run(args));
     }
     match &cli.cmd {
         Some(Cmd::Hook { session }) => {
