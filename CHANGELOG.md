@@ -2,6 +2,11 @@
 
 All notable changes to Big Brain. Versions follow semantic versioning.
 
+## [0.2.1] - 2026-12-13
+
+### Fixed
+- The close confirmation in the pair picker now has a space of padding inside its border, so the text and the Close / Cancel buttons no longer sit against the edge. The buttons' click areas moved with them.
+
 ## [0.2.0] - 2026-12-13
 
 ### Added

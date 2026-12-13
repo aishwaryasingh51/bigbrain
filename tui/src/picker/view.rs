@@ -8,7 +8,7 @@ use ratatui::backend::TestBackend;
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
+use ratatui::widgets::{Block, BorderType, Borders, Clear, Padding, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
 /// Smallest usable terminal; below this only "too small" is shown.
@@ -384,7 +384,7 @@ pub fn confirm_hit(area: Rect, st: &PickerState, col: u16, y: u16) -> Option<Con
     if y != by {
         return Some(ConfirmHit::None);
     }
-    let x0 = r.x + 1;
+    let x0 = r.x + 2; // border + 1 column of padding
     let close_end = x0 + BTN_CLOSE.width() as u16;
     let cancel_start = close_end + 2;
     let cancel_end = cancel_start + BTN_CANCEL.width() as u16;
@@ -441,6 +441,7 @@ fn draw_confirm(f: &mut Frame, st: &PickerState, o: &ViewOpts) {
             BorderType::Rounded
         })
         .border_style(o.fg(theme::WARNING))
+        .padding(Padding::horizontal(1))
         .style(Style::new().bg(o.c(theme::FILL)));
     f.render_widget(Paragraph::new(lines).block(block), r);
 }
@@ -498,5 +499,79 @@ mod tests {
         assert_eq!(age(7200.0), "2h");
         assert_eq!(age(90.0), "1m");
         assert_eq!(age(f64::NAN), "0s");
+    }
+
+    fn confirm_state() -> PickerState {
+        let pair = Pair {
+            opus: "a".into(),
+            neon: Some("n-a".into()),
+            kind: "tui".into(),
+            space: "s".into(),
+            tab: "bb".into(),
+            cwd: "/proj".into(),
+            state: "idle".into(),
+            idle_secs: Some(60.0),
+            ..Pair::default()
+        };
+        let mut st = PickerState::new(vec![pair], "s", "/proj");
+        st.confirm = Some("a".into());
+        st
+    }
+
+    /// Display column (not byte offset) where `needle` starts in `line`.
+    fn col_of(line: &str, needle: &str) -> usize {
+        line[..line.find(needle).unwrap()].width()
+    }
+
+    fn opts() -> ViewOpts {
+        ViewOpts {
+            tier: theme::ColorTier::NoColor,
+            ascii: true,
+            home: None,
+        }
+    }
+
+    #[test]
+    fn confirm_dialog_has_one_column_of_padding() {
+        let st = confirm_state();
+        let out = render_to_string(&st, &opts(), 80, 24);
+        let line = out
+            .lines()
+            .find(|l| l.contains("Close this Big Brain?"))
+            .expect("title rendered");
+        let chars: Vec<char> = line.chars().collect(); // ascii-only up to the text on this row
+        let t = col_of(line, "Close this");
+        // border, one padding space, then the text.
+        assert_eq!(chars[t - 1], ' ');
+        assert_ne!(chars[t - 2], ' ', "border sits two columns before the text");
+        let btn = out
+            .lines()
+            .find(|l| l.contains(BTN_CLOSE))
+            .expect("buttons");
+        assert_eq!(col_of(btn, BTN_CLOSE), t, "buttons align with the text");
+        assert!(btn.contains(BTN_CANCEL), "nothing truncated at 80x24");
+    }
+
+    #[test]
+    fn confirm_hit_matches_rendered_buttons() {
+        let st = confirm_state();
+        let area = Rect::new(0, 0, 80, 24);
+        let out = render_to_string(&st, &opts(), 80, 24);
+        let (row, line) = out
+            .lines()
+            .enumerate()
+            .find(|(_, l)| l.contains(BTN_CLOSE))
+            .unwrap();
+        let (row, c0) = (row as u16, col_of(line, BTN_CLOSE) as u16);
+        let cw = BTN_CLOSE.len() as u16;
+        let n0 = col_of(line, BTN_CANCEL) as u16;
+        let nw = BTN_CANCEL.len() as u16;
+        let hit = |c, y| confirm_hit(area, &st, c, y);
+        assert_eq!(hit(c0, row), Some(ConfirmHit::Close));
+        assert_eq!(hit(c0 + cw - 1, row), Some(ConfirmHit::Close));
+        assert_eq!(hit(c0 - 1, row), Some(ConfirmHit::None));
+        assert_eq!(hit(n0, row), Some(ConfirmHit::Cancel));
+        assert_eq!(hit(n0 + nw - 1, row), Some(ConfirmHit::Cancel));
+        assert_eq!(hit(n0 + nw, row), Some(ConfirmHit::None));
     }
 }
