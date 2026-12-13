@@ -35,8 +35,9 @@ email address (noreply commit trailers excepted). Use relative paths.
 
 ## Shipping a feature (standing rule)
 - Every new feature in this repo goes: spec in `docs/specs/<feature>.md` (agreed by Opus and Neon) -> build -> cross-review -> all tests pass (`cargo build`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check` in `tui/`, and `bash tests/tui-launch.test.sh`) -> live check with screenshots for anything on screen.
-- Only when every check passes: bump the version in `tui/Cargo.toml` (minor for features, patch for fixes), add plain-English patch notes to `CHANGELOG.md`, commit, tag `vX.Y.Z`, and push main and the tag to origin.
-- If any check fails, do not bump, tag or push.
+- Only when every check passes: bump the version by semver (major = breaking, minor = feature, patch = fix) in `tui/Cargo.toml`, add plain-English notes to `CHANGELOG.md`, commit, tag `vX.Y.Z`, push main and the tag to origin, then publish a GitHub Release for the tag with that version's CHANGELOG section as notes (`gh release create vX.Y.Z --verify-tag --title "Big Brain vX.Y.Z" --notes-file ... --latest`).
+- If any check fails, do not bump, tag, push or release.
+- Big Brain is public: every release is a public version release. No need to ask Ash when every check passes (Ash, 2026-12-13).
 - (Ash, 2026-12-13.)
 
 ## Sensitive
