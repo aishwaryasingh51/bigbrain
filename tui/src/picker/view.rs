@@ -183,7 +183,7 @@ pub fn hit_test(area: Rect, st: &PickerState, col: u16, y: u16) -> Option<(usize
         }
         let r = row_rect(&l, v);
         if y >= r.y && y < r.y + r.height && col >= r.x && col < r.x + r.width {
-            let on_close = idx < st.pairs.len() && col + CLOSE_W >= r.x + r.width;
+            let on_close = idx < st.pairs.len() && y == r.y && col + CLOSE_W >= r.x + r.width;
             return Some((idx, on_close));
         }
     }
@@ -343,6 +343,60 @@ pub fn draw(f: &mut Frame, st: &PickerState, o: &ViewOpts) {
     }
 }
 
+const BTN_CLOSE: &str = "[ Close (y) ]";
+const BTN_CANCEL: &str = "[ Cancel (n) ]";
+
+/// Which part of the confirm dialog a click landed on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfirmHit {
+    Close,
+    Cancel,
+    /// Inside or outside the dialog but not on a button: does nothing.
+    None,
+}
+
+/// Dialog rectangle and the button row's y, given the warning-line count.
+fn confirm_geometry(area: Rect, warnings: usize) -> (Rect, u16) {
+    let w = 56.min(area.width);
+    let n = 2 + warnings + 2; // title, folder, warnings, blank, buttons
+    let h = (n as u16 + 2).min(area.height);
+    let r = Rect {
+        x: area.x + (area.width - w) / 2,
+        y: area.y + (area.height - h) / 2,
+        width: w,
+        height: h,
+    };
+    (r, r.y + 1 + (n as u16 - 1))
+}
+
+fn warning_count(p: &Pair) -> usize {
+    usize::from(!p.broken && p.live_state() == LiveState::Working)
+        + usize::from(!p.broken && !p.is_tui())
+}
+
+/// Hit-test a click while the confirm dialog is open. None when it is not open.
+pub fn confirm_hit(area: Rect, st: &PickerState, col: u16, y: u16) -> Option<ConfirmHit> {
+    let p = st.confirm_pair()?;
+    if too_small(area) {
+        return None;
+    }
+    let (r, by) = confirm_geometry(area, warning_count(p));
+    if y != by {
+        return Some(ConfirmHit::None);
+    }
+    let x0 = r.x + 1;
+    let close_end = x0 + BTN_CLOSE.width() as u16;
+    let cancel_start = close_end + 2;
+    let cancel_end = cancel_start + BTN_CANCEL.width() as u16;
+    Some(if col >= x0 && col < close_end {
+        ConfirmHit::Close
+    } else if col >= cancel_start && col < cancel_end {
+        ConfirmHit::Cancel
+    } else {
+        ConfirmHit::None
+    })
+}
+
 fn draw_confirm(f: &mut Frame, st: &PickerState, o: &ViewOpts) {
     let area = f.area();
     let Some(p) = st.confirm_pair() else { return };
@@ -372,17 +426,12 @@ fn draw_confirm(f: &mut Frame, st: &PickerState, o: &ViewOpts) {
         )));
     }
     lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        "Enter / y close    Esc / n cancel",
-        o.fg(theme::KEY),
-    )));
-    let h = (lines.len() as u16 + 2).min(area.height);
-    let r = Rect {
-        x: area.x + (area.width - w) / 2,
-        y: area.y + (area.height - h) / 2,
-        width: w,
-        height: h,
-    };
+    lines.push(Line::from(vec![
+        Span::styled(BTN_CLOSE, o.fg(theme::WARNING).add_modifier(Modifier::BOLD)),
+        Span::raw("  "),
+        Span::styled(BTN_CANCEL, o.fg(theme::KEY)),
+    ]));
+    let (r, _) = confirm_geometry(area, warning_count(p));
     f.render_widget(Clear, r);
     let block = Block::new()
         .borders(Borders::ALL)

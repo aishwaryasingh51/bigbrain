@@ -197,6 +197,17 @@ impl PickerState {
         }
     }
 
+    /// Confirm the close dialog (Close button or Enter/y).
+    pub fn confirm_accept(&mut self) {
+        if let Some(opus) = self.confirm.take() {
+            self.choice = Some(Choice::Close { opus });
+        }
+    }
+
+    pub fn confirm_cancel(&mut self) {
+        self.confirm = None;
+    }
+
     pub fn on_key(&mut self, key: KeyEvent) {
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             self.choice = Some(Choice::Quit);
@@ -204,12 +215,8 @@ impl PickerState {
         }
         if self.confirm.is_some() {
             match key.code {
-                KeyCode::Enter | KeyCode::Char('y' | 'Y') => {
-                    if let Some(opus) = self.confirm.take() {
-                        self.choice = Some(Choice::Close { opus });
-                    }
-                }
-                KeyCode::Esc | KeyCode::Char('n' | 'N' | 'q') => self.confirm = None,
+                KeyCode::Enter | KeyCode::Char('y' | 'Y') => self.confirm_accept(),
+                KeyCode::Esc | KeyCode::Char('n' | 'N' | 'q') => self.confirm_cancel(),
                 _ => {}
             }
             return;

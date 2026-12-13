@@ -173,6 +173,13 @@ fn event_loop(term: &mut Term, st: &mut PickerState, o: &ViewOpts, mouse: bool) 
                 let (w, h) = crossterm::terminal::size().unwrap_or((0, 0));
                 let area = Rect::new(0, 0, w, h);
                 match m.kind {
+                    MouseEventKind::Down(MouseButton::Left) if st.confirm.is_some() => {
+                        match view::confirm_hit(area, st, m.column, m.row) {
+                            Some(view::ConfirmHit::Close) => st.confirm_accept(),
+                            Some(view::ConfirmHit::Cancel) => st.confirm_cancel(),
+                            _ => {}
+                        }
+                    }
                     MouseEventKind::Down(MouseButton::Left) => {
                         if let Some((idx, close)) = view::hit_test(area, st, m.column, m.row) {
                             st.on_click(idx, close);

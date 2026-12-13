@@ -1,7 +1,7 @@
 //! Picker render, parse and argument tests (no terminal needed).
 
 use bigbrain_tui::picker::state::{Choice, Pair, PickerState, parse_pairs};
-use bigbrain_tui::picker::view::{ViewOpts, hit_test, render_to_string};
+use bigbrain_tui::picker::view::{ConfirmHit, ViewOpts, confirm_hit, hit_test, render_to_string};
 use bigbrain_tui::picker::{PickArgs, run};
 use bigbrain_tui::theme::ColorTier;
 use clap::Parser;
@@ -212,4 +212,60 @@ fn pick_args_require_all_four() {
         }
         assert!(W::try_parse_from(v).is_err(), "{missing} must be required");
     }
+}
+
+#[test]
+fn close_zone_is_first_line_only() {
+    let st = two();
+    let area = Rect::new(0, 0, 80, 24);
+    assert_eq!(hit_test(area, &st, 78, 2), Some((0, true)), "line 1");
+    assert_eq!(hit_test(area, &st, 78, 3), Some((0, false)), "line 2 ids");
+}
+
+/// Find the screen position of `needle` in a rendered frame.
+fn find(out: &str, needle: &str) -> (u16, u16) {
+    for (y, l) in out.lines().enumerate() {
+        if let Some(b) = l.find(needle) {
+            return (l[..b].chars().count() as u16, y as u16);
+        }
+    }
+    panic!("{needle} not found\n{out}");
+}
+
+#[test]
+fn confirm_buttons_are_clickable() {
+    let area = Rect::new(0, 0, 80, 24);
+    for idx in [0, 1] {
+        let mut st = two();
+        st.request_close(idx);
+        let out = render_to_string(&st, &opts(false), 80, 24);
+        let (cx, cy) = find(&out, "[ Close (y) ]");
+        let (nx, ny) = find(&out, "[ Cancel (n) ]");
+        assert_eq!(cy, ny);
+        assert_eq!(confirm_hit(area, &st, cx + 2, cy), Some(ConfirmHit::Close));
+        assert_eq!(confirm_hit(area, &st, nx + 2, ny), Some(ConfirmHit::Cancel));
+        assert_eq!(
+            confirm_hit(area, &st, nx + 2, ny - 1),
+            Some(ConfirmHit::None)
+        );
+    }
+}
+
+#[test]
+fn confirm_click_outside_does_nothing_and_never_attaches() {
+    let area = Rect::new(0, 0, 80, 24);
+    let mut st = two();
+    st.request_close(0);
+    // On the first row (outside the dialog) and in the far corner.
+    for (c, y) in [(10, 2), (0, 0), (79, 23)] {
+        assert_eq!(confirm_hit(area, &st, c, y), Some(ConfirmHit::None));
+        assert_eq!(hit_test(area, &st, c, y), None);
+    }
+    assert!(st.confirm.is_some() && st.choice.is_none());
+    // Buttons drive the state.
+    st.confirm_cancel();
+    assert!(st.confirm.is_none() && st.choice.is_none());
+    st.request_close(1);
+    st.confirm_accept();
+    assert_eq!(st.choice, Some(Choice::Close { opus: "t2".into() }));
 }
