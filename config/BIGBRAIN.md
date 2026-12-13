@@ -257,6 +257,23 @@ up every Herdr limb you started (`hc kill <n>; hc rm <n>`).
     multimodal tasks). Start it with `bigbrain-fallback start <opus-terminal>`
     if a pair has none.
 
+### Neon's limb hygiene (agy subagents)
+
+A limb once left a background command running for 47 min and agy burned
+several CPU cores (2026-12). agy's `manage_task` and `/tasks` can't see a
+subagent's background tasks, and a finished subagent stays alive while they run.
+- Once a limb's report is verified, end it: `manage_subagents kill <id>`.
+- Limbs search with `rg`, `git grep` or `git ls-files`, never hand-rolled
+  `os.walk`/`find` scans. Always exclude `target`, `.git`, `.worktrees`,
+  `node_modules`.
+- Cap output: prefer `rg -l`, pipe through `head`, or redirect noisy output to
+  a file. Never stream large output bare from a background command.
+- Wrap only ad-hoc scripts that could run unbounded in `timeout N`, not
+  routine `git`/`rg`.
+- `bigbrain-fallback`'s watchdog warns Opus (and notifies the Mac) when Neon's
+  agy tree sits above 85% CPU for 3 min. It only warns: look and kill the
+  limb. `BIGBRAIN_WATCHDOG=0` turns it off.
+
 ## Shared rules (the joint of CLAUDE.md and GEMINI.md)
 
 - **Quality first, then the cheapest model that reaches it.** **Big Brain
