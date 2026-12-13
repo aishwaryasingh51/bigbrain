@@ -33,6 +33,12 @@ Do not commit a broken build. A Stop hook in `.claude/settings.json` runs build 
 No committed file may contain a home-directory path, a real person's name or an
 email address (noreply commit trailers excepted). Use relative paths.
 
+## Shipping a feature (standing rule)
+- Every new feature in this repo goes: spec in `docs/specs/<feature>.md` (agreed by Opus and Neon) -> build -> cross-review -> all tests pass (`cargo build`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check` in `tui/`, and `bash tests/tui-launch.test.sh`) -> live check with screenshots for anything on screen.
+- Only when every check passes: bump the version in `tui/Cargo.toml` (minor for features, patch for fixes), add plain-English patch notes to `CHANGELOG.md`, commit, tag `vX.Y.Z`, and push main and the tag to origin.
+- If any check fails, do not bump, tag or push.
+- (Ash, 2026-12-13.)
+
 ## Sensitive
 Never read or print `.env`, keys, certificates or settings files holding secrets.
 Deny rules in `.claude/settings.json` enforce this for reads.
