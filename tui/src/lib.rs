@@ -10,6 +10,7 @@ pub mod honest;
 pub mod input;
 pub mod motion;
 pub mod peek;
+pub mod picker;
 pub mod sound;
 pub mod telemetry;
 pub mod theme;
