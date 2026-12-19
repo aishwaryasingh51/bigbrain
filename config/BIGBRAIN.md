@@ -38,7 +38,8 @@ use your own project's Claude memory directory.
   sandbox, and git can't read `~/.config/git/config` inside it. Under
   `--agent bigbrain` there is no built-in `flash` subagent: create a worker
   with `define_subagent`, then call `invoke_subagent` with
-  `Model: "flash_lite"` for cheap work (never `"inherit"`), or use `hc run`.
+  `Model: "Gemini Helium (Low)"` as the default limb (or `flash_lite` for
+  trivial mechanical sweeps; never `"inherit"`), or use `hc run`.
   Since Flash left (2026-12-01) `Model: "flash"` silently runs
   `gemini-4-hydrogen-tiered-high`: never fan out on it.
 
@@ -223,16 +224,23 @@ up every Herdr limb you started (`hc kill <n>; hc rm <n>`).
     Neon asks Opus via `bigbrain-neon ask` to spin Claude limbs.
 - **Gemini limbs** (Google quota — spawned by Neon):
   - Gemini 3.8 Flash and Argon are gone (agy 1.5.21, 2026-12-01). Live
-    tiers: `gemini-4-hydrogen-low|medium|high|xhigh`,
+    tiers (verified 2026-12-19 via `agy models`):
+    `gemini-helium-low|medium|high|xhigh`,
+    `gemini-4-hydrogen-low|medium|high|xhigh`,
     `gemini-4-neon-low|medium|high|xhigh`, `gemini-4-carbon-low|medium|high`,
-    plus Orchestrator (Neon|Carbon|Argon). Check `agy models` before routing.
+    plus Orchestrator (Neon|Carbon). Check `agy models` before routing.
     Relative cost/strength of Hydrogen, Neon and Carbon is unverified: check
     `/usage` after a test run before relying on one for fan-out.
-  - Cheap fan-out: `invoke_subagent` with `Model: "flash_lite"` (resolves
-    to `gemini-3.5-flash-lite`, verified from transcripts 2026-12-01), or
-    `hc run ... agy --model gemini-4-hydrogen-low`. `Model: "flash"` now
-    resolves to `gemini-4-hydrogen-tiered-high` (verified 2026-12-01: ~25
-    such limbs drained the Gemini 5h window to 16%), so never fan out on it.
+  - Default limb & fan-out (user decision 2026-12-19): `gemini-helium-low`
+    (`invoke_subagent` with `Model: "Gemini Helium (Low)"`, or
+    `hc run ... agy --model gemini-helium-low`). Live `/quota` check
+    (2026-12-19): one real multi-file codebase + CLI inspection limb on
+    `gemini-helium-low` used ~1% Weekly / 1-2% 5h (including orchestrator
+    turns). Keep `Model: "flash_lite"` (`gemini-3.5-flash-lite`, verified
+    from transcripts 2026-12-01) for trivial ultra-cheap mechanical sweeps.
+    `Model: "flash"` now resolves to `gemini-4-hydrogen-tiered-high`
+    (verified 2026-12-01: ~25 such limbs drained the Gemini 5h window to 16%),
+    so never fan out on it.
   - Heavy search-grounded, huge-context or multimodal work:
     `gemini-4-hydrogen-medium|high` (Neon runs Orchestrator/Neon). Costly:
     check agy's `/usage`. Neon never passes `Model: "inherit"` to a subagent
