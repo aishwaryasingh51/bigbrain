@@ -5,7 +5,7 @@ use super::{Limb, Pool};
 use crate::theme::{self, ColorTier};
 use ratatui::layout::Rect;
 use ratatui::style::Color;
-use unicode_width::UnicodeWidthChar;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::geometry::{BRAILLE_BIT, h2, sstep};
 
@@ -492,6 +492,30 @@ fn truncate_to_width(s: &str, max_w: usize, ellipsis: &str) -> String {
     out
 }
 
+/// Truncate a tip label to `max_w`, keeping a trailing ` (12.3s)` timer when
+/// the limb is featured and the slot is wide enough (`>= 14` columns).
+fn truncate_label_keeping_timer(raw: &str, max_w: usize, keep_timer: bool) -> String {
+    if raw.width() <= max_w {
+        return raw.to_string();
+    }
+    if keep_timer
+        && max_w >= 14
+        && let Some(idx) = raw.rfind(" (")
+    {
+        let suffix = &raw[idx..];
+        if suffix.ends_with("s)") {
+            let suffix_w = suffix.width();
+            if suffix_w + 2 <= max_w {
+                let prefix_budget = max_w - suffix_w;
+                let mut out = truncate_to_width(&raw[..idx], prefix_budget, "…");
+                out.push_str(suffix);
+                return out;
+            }
+        }
+    }
+    truncate_to_width(raw, max_w, "…")
+}
+
 /// Render up to 5 nerve axons fanning below the brainstem and collect tip/badge overlays.
 pub(crate) fn render_axons(
     canvas: &mut StageCanvas,
@@ -515,13 +539,6 @@ pub(crate) fn render_axons(
 
     // Full Bezier axons when there is enough vertical room below the brainstem.
     if avail_below >= 4 && !ascii {
-        let stagger = shown >= 4 && avail_below >= 5;
-        let reserve_bottom = if stagger { 3_u16 } else { 2_u16 }; // tip row + label row(s)
-        let max_axon_h = avail_below.saturating_sub(reserve_bottom).clamp(2, 8);
-        let tip_y = stem_y + f32::from(max_axon_h);
-        let tip_yu = (tip_y.floor() as u16).min(h.saturating_sub(if stagger { 3 } else { 2 }));
-        let label_yu = (tip_yu + 1).min(h.saturating_sub(1));
-
         let margin = if w >= 48 {
             14.0
         } else if w >= 28 {
@@ -536,6 +553,37 @@ pub(crate) fn render_axons(
             .take(shown)
             .map(|&frac| (stem_x + frac * max_span).clamp(2.0, f32::from(w.saturating_sub(3))))
             .collect();
+        let raw_labels: Vec<String> = limbs
+            .iter()
+            .take(shown)
+            .map(|limb| format_tip_label(limb, false))
+            .collect();
+        let adjacent_touch = shown >= 2
+            && (0..shown - 1).any(|i| {
+                let needed = (raw_labels[i].width() + raw_labels[i + 1].width()) as f32 * 0.5 + 1.0;
+                (tip_xs[i + 1] - tip_xs[i]) < needed
+            });
+        let stagger = avail_below >= 5 && (shown >= 3 || adjacent_touch);
+        let reserve_bottom = if stagger { 3_u16 } else { 2_u16 }; // tip row + label row(s)
+        let max_axon_h = avail_below.saturating_sub(reserve_bottom).clamp(2, 8);
+        let tip_y = stem_y + f32::from(max_axon_h);
+        let tip_yu = (tip_y.floor() as u16).min(h.saturating_sub(if stagger { 3 } else { 2 }));
+        let label_yu = (tip_yu + 1).min(h.saturating_sub(1));
+        let tip_xus: Vec<u16> = tip_xs
+            .iter()
+            .map(|&x| (x.round() as u16).min(w.saturating_sub(1)))
+            .collect();
+        let label_ys: Vec<u16> = (0..shown)
+            .map(|i| {
+                if stagger && i % 2 == 1 {
+                    (tip_yu + 2).min(h.saturating_sub(1))
+                } else {
+                    label_yu
+                }
+            })
+            .collect();
+        let margin_l = if w <= 2 { 0 } else { 1 };
+        let margin_r = if w <= 2 { w } else { w - 1 };
 
         for (i, (limb, &tip_x)) in limbs.iter().take(shown).zip(tip_xs.iter()).enumerate() {
             let col = pool_color(limb.pool);
@@ -614,24 +662,20 @@ pub(crate) fn render_axons(
             draw_axon(canvas, p, col, (i + 1) as f32, pulse, reach, fade);
 
             if reception_glow > 0.01 {
-                canvas.glow(stem_x, stem_y, 3.8, 1.8, col, 0.22 * reception_glow);
+                canvas.glow(stem_x, stem_y, 2.6, 1.2, col, 0.10 * reception_glow);
             }
 
             let tip_pt = bz(p, reach);
             if tip_alpha > 0.04 {
-                // The bulb blooms as a travelling pulse arrives, then settles.
-                let arrival = pulse
-                    .filter(|pl| !pl.rev && reach > 0.0)
-                    .map_or(0.0, |pl| sstep(0.78, 1.0, pl.pos / reach.max(0.05)));
-                let breathe = 0.5 + 0.5 * (t * 2.6 + i as f32 * 1.7).sin();
-                let bloom = 1.0 + 0.7 * arrival + 0.18 * breathe;
+                // Keep tip halo tight and steady so it never pulses a wide bg block
+                // or bleeds onto the label row below.
                 canvas.glow(
                     tip_pt[0],
-                    tip_pt[1] + 0.3,
-                    5.0 + 1.6 * arrival,
-                    2.2 + 0.6 * arrival,
+                    tip_pt[1],
+                    2.4,
+                    1.1,
                     col,
-                    (0.22 * tip_alpha * bloom).min(0.6),
+                    (0.09 * tip_alpha).min(0.11),
                 );
                 let tip_glyph = if limb.done { "✦" } else { "◉" };
                 let tip_col = theme::lerp(
@@ -652,27 +696,28 @@ pub(crate) fn render_axons(
             }
 
             if label_alpha > 0.05 {
-                let tip_xu = (tip_x.round() as u16).min(w.saturating_sub(1));
-                let ly = if stagger && i % 2 == 1 {
-                    (tip_yu + 2).min(h.saturating_sub(1))
-                } else {
-                    label_yu
-                };
-                let raw_label = format_tip_label(limb, false);
-                let label = if shown >= 4 {
-                    let mut min_gap = f32::from(w);
-                    for (j, &ox) in tip_xs.iter().enumerate() {
-                        if j != i && (!stagger || j % 2 == i % 2) {
-                            min_gap = min_gap.min((ox - tip_x).abs());
+                let tip_xu = tip_xus[i];
+                let ly = label_ys[i];
+                let mut left_bound = margin_l;
+                let mut right_bound = margin_r;
+                for j in 0..shown {
+                    if j != i && label_ys[j] == ly {
+                        let ox = tip_xus[j];
+                        let mid = u16::midpoint(tip_xu, ox);
+                        if j < i {
+                            left_bound = left_bound.max(mid.saturating_add(1));
+                        } else {
+                            right_bound = right_bound.min(mid);
                         }
                     }
-                    let slot_w = (min_gap.floor() as usize)
-                        .saturating_sub(1)
-                        .clamp(4, usize::from(w));
-                    truncate_to_width(&raw_label, slot_w, "…")
-                } else {
-                    raw_label
-                };
+                }
+                let slot_w = usize::from(right_bound.saturating_sub(left_bound));
+                let label = truncate_label_keeping_timer(&raw_labels[i], slot_w, limb.featured);
+                let label_w = label.width().min(slot_w) as u16;
+                let max_x0 = right_bound.saturating_sub(label_w);
+                let x0 = (i32::from(tip_xu) - i32::from(label_w / 2))
+                    .clamp(i32::from(left_bound), i32::from(max_x0))
+                    as u16;
                 let base_lab_col = if limb.featured {
                     col
                 } else {
@@ -680,12 +725,12 @@ pub(crate) fn render_axons(
                 };
                 let lab_col = theme::lerp(theme::BG, base_lab_col, label_alpha.clamp(0.0, 1.0));
                 overlays.push(TextOverlay {
-                    x: tip_xu,
+                    x: x0,
                     y: ly,
                     text: label,
                     color: lab_col,
                     bold: false,
-                    centred: true,
+                    centred: false,
                 });
             }
         }
@@ -734,7 +779,12 @@ pub(crate) fn render_axons(
             (false, true) => "o",
             (false, false) => "◉",
         };
-        let label = format!("{glyph} {}", format_tip_label(limb, ascii));
+        let max_label_w = usize::from(w.saturating_sub(2)).max(1);
+        let label = truncate_to_width(
+            &format!("{glyph} {}", format_tip_label(limb, ascii)),
+            max_label_w,
+            "…",
+        );
         let lab_col = if limb.featured {
             col
         } else {
@@ -802,10 +852,133 @@ mod tests {
         let overlays = render_axons(&mut canvas, &limbs, 40.0, 2.0, 1.0, false);
         let labels: Vec<&TextOverlay> = overlays
             .iter()
-            .filter(|ov| ov.centred && ov.text.len() > 2)
+            .filter(|ov| !ov.centred && ov.text != "◉" && ov.text != "✦")
             .collect();
         assert_eq!(labels.len(), 5);
         let distinct_ys: std::collections::HashSet<u16> = labels.iter().map(|ov| ov.y).collect();
         assert_eq!(distinct_ys.len(), 2, "expected alternating label rows");
+    }
+
+    fn assert_no_overlap_or_clip(labels: &[&TextOverlay], w: u16) {
+        let mut by_row: std::collections::HashMap<u16, Vec<(u16, u16, &str)>> =
+            std::collections::HashMap::new();
+        for ov in labels {
+            let lw = ov.text.width() as u16;
+            assert!(
+                ov.x >= 1 && ov.x + lw < w,
+                "label {:?} clipped at x={} w={} on stage width {}",
+                ov.text,
+                ov.x,
+                lw,
+                w
+            );
+            by_row
+                .entry(ov.y)
+                .or_default()
+                .push((ov.x, ov.x + lw, ov.text.as_str()));
+        }
+        for (row, mut spans) in by_row {
+            spans.sort_by_key(|s| s.0);
+            for pair in spans.windows(2) {
+                assert!(
+                    pair[0].1 <= pair[1].0,
+                    "overlap on row {row}: {:?} ({}..{}) vs {:?} ({}..{})",
+                    pair[0].2,
+                    pair[0].0,
+                    pair[0].1,
+                    pair[1].2,
+                    pair[1].0,
+                    pair[1].1
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn single_featured_limb_near_right_edge_never_clips() {
+        let area = Rect::new(0, 0, 90, 26);
+        let mut canvas = StageCanvas::new(area, ColorTier::TrueColor);
+        let limbs = vec![mk_limb(
+            "hydrogen",
+            "very long background verification job name",
+            true,
+        )];
+        let overlays = render_axons(&mut canvas, &limbs, 86.0, 10.0, 1.0, false);
+        let labels: Vec<&TextOverlay> = overlays
+            .iter()
+            .filter(|ov| !ov.centred && ov.text != "◉" && ov.text != "✦")
+            .collect();
+        assert_eq!(labels.len(), 1);
+        assert_no_overlap_or_clip(&labels, area.width);
+    }
+
+    #[test]
+    fn two_featured_limbs_never_overlap_or_clip() {
+        for (w, h) in [(140_u16, 40_u16), (90, 26)] {
+            let area = Rect::new(0, 0, w, h);
+            let mut canvas = StageCanvas::new(area, ColorTier::TrueColor);
+            let limbs = vec![
+                mk_limb("opus", "checking architecture", true),
+                mk_limb("neon", "auditing flicker", true),
+            ];
+            let overlays = render_axons(&mut canvas, &limbs, f32::from(w) * 0.5, 10.0, 1.0, false);
+            let labels: Vec<&TextOverlay> = overlays
+                .iter()
+                .filter(|ov| !ov.centred && ov.text != "◉" && ov.text != "✦")
+                .collect();
+            assert_eq!(labels.len(), 2);
+            assert_no_overlap_or_clip(&labels, w);
+        }
+    }
+
+    #[test]
+    fn five_featured_limbs_never_overlap_or_clip() {
+        for (w, h) in [(140_u16, 40_u16), (90, 26)] {
+            let area = Rect::new(0, 0, w, h);
+            let mut canvas = StageCanvas::new(area, ColorTier::TrueColor);
+            let limbs = vec![
+                mk_limb("flash-lite", "inspecting alpha", true),
+                mk_limb("hydrogen", "editing beta", true),
+                mk_limb("sonnet", "reviewing gamma", true),
+                mk_limb("opus", "checking delta", true),
+                mk_limb("helium", "testing epsilon", true),
+            ];
+            let overlays = render_axons(&mut canvas, &limbs, f32::from(w) * 0.5, 10.0, 1.0, false);
+            let labels: Vec<&TextOverlay> = overlays
+                .iter()
+                .filter(|ov| !ov.centred && ov.text != "◉" && ov.text != "✦")
+                .collect();
+            assert_eq!(labels.len(), 5);
+            assert_no_overlap_or_clip(&labels, w);
+        }
+    }
+
+    #[test]
+    fn tiny_stages_never_panic() {
+        let limbs = vec![mk_limb("opus", "checking", true)];
+        for (w, h) in [(0_u16, 0_u16), (1, 1), (20, 5)] {
+            let area = Rect::new(0, 0, w, h);
+            let mut canvas = StageCanvas::new(area, ColorTier::TrueColor);
+            let _ = render_axons(&mut canvas, &limbs, f32::from(w) * 0.5, 1.0, 1.0, false);
+        }
+    }
+
+    #[test]
+    fn tip_glow_stays_steady_across_time() {
+        let area = Rect::new(0, 0, 90, 26);
+        let limbs = vec![mk_limb("opus", "checking", true)];
+        let mut canvas_a = StageCanvas::new(area, ColorTier::TrueColor);
+        let mut canvas_b = StageCanvas::new(area, ColorTier::TrueColor);
+        let _ = render_axons(&mut canvas_a, &limbs, 45.0, 10.0, 1.0, false);
+        let _ = render_axons(&mut canvas_b, &limbs, 45.0, 10.0, 2.3, false);
+        let w = usize::from(area.width);
+        let label_row = 19_usize;
+        for x in 0..w {
+            let idx = label_row * w + x;
+            assert_eq!(
+                canvas_a.bg[idx], canvas_b.bg[idx],
+                "label row bg glow shifted at x={x}"
+            );
+        }
     }
 }
