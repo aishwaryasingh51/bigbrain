@@ -177,6 +177,25 @@ impl Composer {
         })
     }
 
+    /// What to say for an `@` word that finds nothing: still indexing, or no match.
+    pub fn mention_status(&self, input: &InputBuf) -> Option<&'static str> {
+        let text = input.as_str();
+        if self.closed_for.as_deref() == Some(text)
+            || (text.starts_with('/') && !text.contains(char::is_whitespace))
+        {
+            return None;
+        }
+        let (_, query) = mentions::active_mention(text, input.cursor())?;
+        if !self.mention_paths(&query).is_empty() {
+            return None;
+        }
+        if mentions::is_path_query(&query) || self.files.snapshot().1 {
+            Some("No matching files")
+        } else {
+            Some("Indexing files…")
+        }
+    }
+
     fn mention_paths(&self, query: &str) -> Vec<String> {
         let home = std::env::var_os("HOME").map(PathBuf::from);
         if mentions::is_path_query(query) {

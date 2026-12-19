@@ -161,18 +161,22 @@ pub(crate) fn draw_at(f: &mut Frame, app: &App, pal: Pal, area: Rect, now_ms: u6
     };
     app.fx.region(crate::fx::Region::Thread, thread);
     let overflows = draw_thread_at(f, app, pal, thread, now_ms);
+    let has_disagreements = match app.current_answer() {
+        Some(doc) => !doc.disagreements.is_empty(),
+        None => app.live.is_none(),
+    };
     prompt_box(
         f,
         app,
         pal,
         prompt,
-        "Follow up or press Tab to inspect where we split...",
+        if has_disagreements {
+            "Follow up or press Tab to inspect where we split..."
+        } else {
+            "Follow up..."
+        },
         theme::BORDER,
     );
-    let has_disagreements = match app.current_answer() {
-        Some(doc) => !doc.disagreements.is_empty(),
-        None => app.live.is_none(),
-    };
     let mut foot_items: Vec<&str> = Vec::new();
     if app.reveal_in_progress(now_ms) {
         foot_items.push("any key skip");

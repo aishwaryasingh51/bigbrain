@@ -493,33 +493,70 @@ pub(crate) fn footer_for(f: &mut Frame, app: &App, pal: Pal, area: Rect, focused
     // Only chat sessions toggle focus; demo and watch-only headless views keep
     // input_focused=false and show the screen's own footer items.
     if app.chat.is_some() && !app.input_focused() {
-        if area.width >= 66 {
-            footer(
-                f,
-                pal,
-                area,
-                &[
-                    "q detach",
-                    "Q stop pair",
-                    "i chat",
-                    "^p peek",
-                    "^b cortex",
-                    "? help",
-                ],
-            );
+        let items: &[&str] = if !app.shortcuts_active() {
+            // A draft is waiting: typing carries on in the box, nothing is a shortcut.
+            if area.width >= 56 {
+                &["type to resume", "^p peek", "^b cortex", "^q detach"]
+            } else {
+                &["type to resume", "^q detach"]
+            }
+        } else if area.width >= 66 {
+            &[
+                "i chat",
+                "c copy",
+                "? help",
+                "^p peek",
+                "^b cortex",
+                "Q Q stop pair",
+                "^q detach",
+            ]
         } else if area.width >= 56 {
-            footer(
-                f,
-                pal,
-                area,
-                &["q detach", "Q stop pair", "i chat", "^p peek", "^b cortex"],
-            );
+            &["i chat", "c copy", "? help", "^p peek", "^q detach"]
         } else {
-            footer(f, pal, area, &["q detach", "Q stop", "i chat"]);
-        }
-    } else {
-        footer(f, pal, area, focused_items);
+            &["i chat", "? help", "^q detach"]
+        };
+        footer(f, pal, area, items);
+        return;
     }
+    // Typing in a chat: the send key follows the state, and the keys that are
+    // easy to miss (new line, leaving the box) come last so narrow footers drop them first.
+    let chat = app.chat.is_some();
+    let working = chat && app.brains_working();
+    let mut items: Vec<&str> = focused_items
+        .iter()
+        .map(|&i| {
+            if working && i == "enter send" {
+                "enter queue"
+            } else {
+                i
+            }
+        })
+        .collect();
+    if chat {
+        // Add each hint only if the whole footer still fits: never clip mid-word.
+        let width = |items: &[&str]| -> usize {
+            items.iter().map(|i| i.width()).sum::<usize>() + 3 * items.len().saturating_sub(1)
+        };
+        let extras: &[&str] = if working {
+            &["^s steer", "^j new line", "Esc leave"]
+        } else {
+            &["^j new line", "Esc leave"]
+        };
+        for extra in extras {
+            items.push(extra);
+            if width(&items) > usize::from(area.width) {
+                items.pop();
+                break;
+            }
+        }
+    }
+    footer(f, pal, area, &items);
+}
+
+/// Placeholder of an empty chat box while the halves work (or `None`).
+pub(crate) fn working_placeholder(app: &App) -> Option<&'static str> {
+    (app.chat.is_some() && app.brains_working())
+        .then_some("Queue a follow-up · ^s steers now · Esc Esc stops")
 }
 
 /// Colour of a key cap in the footer; the help card uses the same.
@@ -682,10 +719,21 @@ pub(crate) fn prompt_box(
     let styled_text = Style::new().fg(pal.c(theme::TEXT));
     // Whitespace-only input (a stray newline) still counts as empty.
     if input.as_str().trim().is_empty() {
+        let blurred_hint = (app.chat.is_some() && !focused).then_some(if app.shortcuts_active() {
+            "Shortcuts on · press i or just start typing"
+        } else {
+            "Start typing to carry on"
+        });
         let (text, col) = match app.send_error() {
             Some(e) if r.height < 3 => (e, theme::WARNING),
-            // Each screen brings its own placeholder.
-            _ => (placeholder, theme::MUTED),
+            _ => match blurred_hint {
+                Some(h) => (h, theme::MUTED),
+                // Working: the idle prompt would lie about what Enter does.
+                None => (
+                    working_placeholder(app).unwrap_or(placeholder),
+                    theme::MUTED,
+                ),
+            },
         };
         put(
             f.buffer_mut(),
@@ -1139,18 +1187,24 @@ mod tests {
         let focused = row_text(&render_at(&a, 80, 24, now), 23);
         assert!(focused.contains("enter send"), "{focused}");
         assert!(focused.contains("^b focus cortex"), "{focused}");
+        let roomy = row_text(&render_at(&a, 120, 24, now), 23);
+        assert!(roomy.contains("^j new line"), "{roomy}");
+        assert!(roomy.contains("Esc leave"), "{roomy}");
 
         a.on_key_when(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), 0, now);
         assert!(!a.input_focused());
         let blurred_wide = row_text(&render_at(&a, 80, 24, now), 23);
-        assert!(blurred_wide.contains("q detach"), "{blurred_wide}");
-        assert!(blurred_wide.contains("Q stop pair"), "{blurred_wide}");
+        assert!(blurred_wide.contains("^q detach"), "{blurred_wide}");
+        assert!(blurred_wide.contains("Q Q stop pair"), "{blurred_wide}");
+        assert!(blurred_wide.contains("c copy"), "{blurred_wide}");
         assert!(blurred_wide.contains("^b cortex"), "{blurred_wide}");
 
         let blurred_narrow = row_text(&render_at(&a, 48, 24, now), 23);
-        assert!(blurred_narrow.contains("q detach"), "{blurred_narrow}");
-        assert!(blurred_narrow.contains("Q stop"), "{blurred_narrow}");
-        assert!(!blurred_narrow.contains("Q stop pair"), "{blurred_narrow}");
+        assert!(blurred_narrow.contains("^q detach"), "{blurred_narrow}");
+        assert!(
+            !blurred_narrow.contains("Q Q stop pair"),
+            "{blurred_narrow}"
+        );
     }
 
     #[test]

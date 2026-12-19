@@ -521,7 +521,15 @@ impl App {
 
     /// Live wing text `(line1, line2)` for a half, if telemetry is attached.
     pub fn live_wing(&self, half: Half) -> Option<(String, String)> {
-        self.live.as_ref().map(|r| r.wing_lines(half))
+        let (l1, l2) = self.live.as_ref()?.wing_lines(half);
+        // The approval bar already shows the command: a clipped copy in the wing
+        // ("needs approval: r...") only repeats it.
+        if self.approvals.head().is_some()
+            && let Some(i) = l1.find("needs approval:")
+        {
+            return Some((l1[..i + "needs approval".len()].to_string(), l2));
+        }
+        Some((l1, l2))
     }
 
     /// True when a wing's second line is an honest-state warning (amber).
@@ -998,7 +1006,7 @@ impl App {
         let live = self.live.is_some();
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
-        let shortcuts = !chat || (self.blur_shortcuts && self.input.is_empty());
+        let shortcuts = self.shortcuts_active();
         if chat && !ctrl && !alt {
             let is_shortcut = shortcuts
                 && matches!(
@@ -1108,6 +1116,12 @@ impl App {
         } else {
             self.input_note = Some("limit reached");
         }
+    }
+
+    /// While blurred in a chat: single-key shortcuts act (after a deliberate Esc
+    /// on an empty box). Always true outside a chat.
+    pub fn shortcuts_active(&self) -> bool {
+        self.chat.is_none() || (self.blur_shortcuts && self.input.is_empty())
     }
 
     /// True when the shown answer has disagreements to inspect (demo: always).
@@ -1488,7 +1502,10 @@ impl App {
                 self.input.remember(&text);
                 self.input.clear();
                 self.send_error = None;
-                self.cx.set_notice("queued", now_ms);
+                // The queue strip already lists it; the badge is for screens without one.
+                if self.ui.get().strip.width == 0 {
+                    self.cx.set_notice("queued", now_ms);
+                }
             } else {
                 self.cx.set_notice("queue is full", now_ms);
             }
@@ -1584,6 +1601,14 @@ impl App {
         self.cx.popup(&self.input)
     }
 
+    /// A one-line status for an `@` word with no matches (indexing / none).
+    pub fn popup_status(&self) -> Option<&'static str> {
+        if !self.input_focused {
+            return None;
+        }
+        self.cx.mention_status(&self.input)
+    }
+
     /// Popup keys: Up/Down move, Enter/Tab pick, Esc closes. True when handled.
     fn on_popup_key(&mut self, code: KeyCode) -> bool {
         let Some(p) = self.popup() else { return false };
@@ -1643,9 +1668,8 @@ impl App {
                         dest: Dest::Raw(half),
                     });
                 }
-                if let Some(n) = notice {
-                    self.cx.set_notice(n, now_ms);
-                }
+                let n = notice.unwrap_or_else(|| "sent · ^p shows the pane".to_string());
+                self.cx.set_notice(n, now_ms);
             }
         }
     }
