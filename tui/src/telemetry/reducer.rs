@@ -752,18 +752,10 @@ impl Reducer {
                 gist: Some(whisper(&sp.gist, sp.from)).filter(|g| !g.is_empty()),
             })
         });
-        let featured = self
-            .limbs
-            .iter()
-            .enumerate()
-            .filter(|(_, l)| l.end_ms.is_none())
-            .max_by_key(|(i, l)| (l.start_ms, *i))
-            .map(|(i, _)| i);
         s.limbs = self
             .limbs
             .iter()
-            .enumerate()
-            .map(|(i, l)| {
+            .map(|l| {
                 let end = l.end_ms.unwrap_or(self.now_ms);
                 let elapsed = end.saturating_sub(l.start_ms) as f32 / 1000.0;
                 let done = l.end_ms.is_some();
@@ -775,7 +767,7 @@ impl Reducer {
                     elapsed_secs: elapsed,
                     progress,
                     done,
-                    featured: featured == Some(i),
+                    featured: !done,
                 }
             })
             .collect();
@@ -882,7 +874,7 @@ mod tests {
     }
 
     #[test]
-    fn newest_running_limb_is_featured() {
+    fn every_running_limb_is_featured() {
         let mut r = Reducer::new();
         r.apply(&env(1000, start("a")));
         r.apply(&env(2000, start("b")));
@@ -894,7 +886,7 @@ mod tests {
                 .map(|l| l.featured)
                 .collect()
         };
-        assert_eq!(f(&r), [false, false, true]);
+        assert_eq!(f(&r), [true, true, true]);
         r.apply(&env(
             3500,
             Event::LimbEnd {
@@ -902,7 +894,7 @@ mod tests {
                 ok: true,
             },
         ));
-        assert_eq!(f(&r), [false, true, false]);
+        assert_eq!(f(&r), [true, true, false]);
         r.apply(&env(
             3600,
             Event::LimbEnd {
@@ -918,6 +910,37 @@ mod tests {
             },
         ));
         assert_eq!(f(&r), [false, false, false]);
+    }
+
+    #[test]
+    fn running_limbs_on_both_halves_featured_done_not() {
+        let mut r = Reducer::new();
+        r.apply(&env(1000, start("a")));
+        r.apply(&env(2000, start("b")));
+        r.apply(&env(
+            3000,
+            Event::LimbStart {
+                id: "c".into(),
+                half: Half::Neon,
+                pool: Pool::Claude,
+                model: "flash".into(),
+                job: "scan".into(),
+            },
+        ));
+        r.apply(&env(
+            3500,
+            Event::LimbEnd {
+                id: "b".into(),
+                ok: true,
+            },
+        ));
+        let feat: Vec<bool> = r
+            .brain_state(&base())
+            .limbs
+            .iter()
+            .map(|l| l.featured)
+            .collect();
+        assert_eq!(feat, [true, false, true]);
     }
 
     #[test]
