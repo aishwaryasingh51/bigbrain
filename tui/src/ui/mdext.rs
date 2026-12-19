@@ -98,6 +98,14 @@ pub fn col_widths(rows: &[Vec<String>], max_w: usize) -> Vec<usize> {
                 .max(1)
         })
         .collect();
+    // Drop trailing columns that cannot fit even at one cell each.
+    while w.len() > 1 && w.len() + 3 * (w.len() - 1) > max_w {
+        w.pop();
+    }
+    let n = w.len();
+    if n == 1 {
+        w[0] = w[0].min(max_w.max(1));
+    }
     let seps = 3 * n.saturating_sub(1);
     let budget = max_w.saturating_sub(seps).max(n);
     while w.iter().sum::<usize>() > budget {
@@ -153,5 +161,14 @@ mod tests {
         assert_eq!(col_widths(&rows, 80), vec![16, 1]);
         let w = col_widths(&rows, 12);
         assert!(w.iter().sum::<usize>() + 3 <= 12 && w.iter().all(|x| *x >= 1));
+        let wide = vec![
+            cells("| aaaa | bbbb | cccc |"),
+            cells("| dddd | eeee | ffff |"),
+        ];
+        for max_w in 1..40 {
+            let w = col_widths(&wide, max_w);
+            let total = w.iter().sum::<usize>() + 3 * (w.len() - 1);
+            assert!(total <= max_w, "max_w={max_w} widths={w:?}");
+        }
     }
 }

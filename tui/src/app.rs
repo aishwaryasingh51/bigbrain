@@ -1503,6 +1503,22 @@ impl App {
         }
     }
 
+    /// True when either half's wing reads as offline (no pair, or it left).
+    fn any_half_offline(&self) -> bool {
+        use crate::honest::{WingTone, wing_tone};
+        let tone = |half: Half| {
+            self.live_wing(half).map(|(l, h)| {
+                wing_tone(
+                    &l,
+                    &h,
+                    half == Half::Neon && self.stand_in(),
+                    self.wing_amber(half),
+                )
+            })
+        };
+        tone(Half::Opus) == Some(WingTone::Offline) || tone(Half::Neon) == Some(WingTone::Offline)
+    }
+
     /// Remove the newest queued message.
     fn unqueue_last(&mut self) {
         self.cx.queue.pop();
@@ -1510,7 +1526,16 @@ impl App {
 
     /// Deliver the oldest queued message once both halves are idle.
     fn pump_queue(&mut self, now_ms: u64) {
-        if self.cx.queue.is_empty() || self.chat.is_none() || self.live.is_none() {
+        if self.cx.queue.is_empty() || self.live.is_none() {
+            return;
+        }
+        if self.any_half_offline() {
+            self.cx.queue.clear();
+            self.cx
+                .set_notice("a half went offline: queue cleared", now_ms);
+            return;
+        }
+        if self.chat.is_none() {
             return;
         }
         if self.brains_working() || self.exiting.is_some() {
@@ -3111,5 +3136,78 @@ mod tests {
         assert_eq!(a.input_note(), None);
         assert_eq!(a.input_buf().chips().len(), 1);
         assert_eq!(a.input_buf().expand_chips().trim(), "/tmp/paste-1.png");
+    }
+
+    #[test]
+    fn queue_clears_with_notice_when_a_half_goes_offline() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = chat_app(dir.path());
+        type_str(&mut a, "first");
+        a.on_key_at(key(KeyCode::Enter), 1);
+        a.take_outbox();
+        type_str(&mut a, "second");
+        a.on_key_at(key(KeyCode::Enter), 2);
+        assert_eq!(a.queued().len(), 1);
+        a.on_telemetry_at(
+            &Envelope {
+                ts_ms: 3,
+                event: Event::HalfLeft { half: Half::Neon },
+            },
+            3,
+        );
+        a.pump_queue(4);
+        assert!(a.queued().is_empty());
+        assert_eq!(a.notice_at(4), Some("a half went offline: queue cleared"));
+        assert!(a.take_outbox().is_empty());
+    }
+
+    #[test]
+    fn click_on_popup_row_picks_it_and_on_queue_x_removes_the_item() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = chat_app(dir.path());
+        a.on_key_at(key(KeyCode::Char('/')), 1);
+        assert!(a.popup().is_some());
+        a.record_layout(|l| l.popup = Rect::new(2, 10, 30, 3));
+        a.on_click(5, 10, 2);
+        assert!(a.popup().is_none() || a.input() != "/");
+        assert!(a.input().starts_with('/') && a.input().len() > 1);
+
+        let mut b = chat_app(dir.path());
+        type_str(&mut b, "go");
+        b.on_key_at(key(KeyCode::Enter), 1);
+        type_str(&mut b, "later");
+        b.on_key_at(key(KeyCode::Enter), 2);
+        assert_eq!(b.queued().len(), 1);
+        b.record_layout(|l| {
+            l.strip = Rect::new(0, 10, 40, 2);
+            l.strip_items = 1;
+        });
+        // A click away from the right-hand mark leaves it; on the mark removes it.
+        b.on_click(5, 11, 3);
+        assert_eq!(b.queued().len(), 1);
+        b.on_click(38, 11, 4);
+        assert!(b.queued().is_empty());
+    }
+
+    #[test]
+    fn queued_message_carries_the_expanded_image_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = chat_app(dir.path());
+        type_str(&mut a, "go");
+        a.on_key_at(key(KeyCode::Enter), 1);
+        a.take_outbox();
+        let img = dir.path().join("paste-1.png");
+        a.on_attachment_result(crate::attachments::AttachmentResult::Clipboard(Ok(
+            crate::attachments::AttachedItem {
+                path: img.clone(),
+                is_image: true,
+                seq: 1,
+            },
+        )));
+        a.on_key_at(key(KeyCode::Enter), 2);
+        let q = a.queued();
+        assert_eq!(q.len(), 1);
+        assert!(q[0].contains(img.to_str().unwrap()), "{q:?}");
+        assert!(!q[0].contains("[Image #1]"), "{q:?}");
     }
 }
