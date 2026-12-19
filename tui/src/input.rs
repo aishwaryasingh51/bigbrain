@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use unicode_width::UnicodeWidthChar;
 
 /// Longest message accepted (chars).
-pub const MAX_CHARS: usize = 4000;
+pub const MAX_CHARS: usize = 20_000;
 /// Sent messages remembered for Up/Down recall.
 pub const HISTORY_MAX: usize = 50;
 

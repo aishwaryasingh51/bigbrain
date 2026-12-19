@@ -339,3 +339,77 @@ fn tab_does_nothing_when_there_is_nothing_to_split() {
     a.on_key_at(key(KeyCode::Tab), 5);
     assert!(!a.expanded());
 }
+
+#[test]
+fn a_failed_send_restores_the_text_and_drops_the_ghost_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = chat(dir.path());
+    typ(&mut a, "important message");
+    a.on_key_at(key(KeyCode::Enter), 1);
+    let out = a.take_outbox();
+    assert_eq!(a.turns().len(), 1);
+    assert!(a.input().is_empty());
+    a.on_send_done(out[0].id, Err("send failed: boom".into()), 5);
+    assert_eq!(a.input(), "important message");
+    assert!(a.turns().is_empty(), "no ghost turn");
+    assert!(a.send_error().unwrap().contains("boom"));
+    assert!(!a.brains_working());
+    // Enter retries.
+    a.on_key_at(key(KeyCode::Enter), 6);
+    assert_eq!(a.take_outbox()[0].text, "important message");
+}
+
+#[test]
+fn a_failed_send_with_a_new_draft_keeps_the_draft_and_says_how_to_recall() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = chat(dir.path());
+    typ(&mut a, "first");
+    a.on_key_at(key(KeyCode::Enter), 1);
+    let out = a.take_outbox();
+    typ(&mut a, "next thought");
+    a.on_send_done(out[0].id, Err("send timed out".into()), 5);
+    assert_eq!(a.input(), "next thought");
+    assert!(a.send_error().unwrap().contains("Up recalls"));
+}
+
+#[test]
+fn a_failed_queued_send_goes_back_to_the_front_of_a_paused_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = working_with_queue(dir.path());
+    idle_both(&mut a, 5);
+    let out = a.take_outbox();
+    assert_eq!(out[0].text, "later");
+    assert!(a.queued().is_empty());
+    a.on_send_done(out[0].id, Err("no relay".into()), 6);
+    assert_eq!(a.queued(), ["later".to_string()]);
+    assert!(a.queue_paused());
+    assert_eq!(a.turns().len(), 1, "only the first message's turn remains");
+}
+
+#[test]
+fn a_successful_send_leaves_everything_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = chat(dir.path());
+    typ(&mut a, "ok");
+    a.on_key_at(key(KeyCode::Enter), 1);
+    let out = a.take_outbox();
+    a.on_send_done(out[0].id, Ok(()), 2);
+    assert_eq!(a.turns().len(), 1);
+    assert!(a.send_error().is_none());
+}
+
+#[test]
+fn a_big_paste_keeps_up_to_the_limit_and_the_warning_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = chat(dir.path());
+    let big = "x".repeat(INPUT_MAX_CHARS + 500);
+    a.on_paste(&big);
+    assert_eq!(a.input().chars().count(), INPUT_MAX_CHARS);
+    assert!(a.input_note().is_some_and(|n| n.contains("cut")));
+    // The next key does not erase the warning.
+    a.on_key_at(key(KeyCode::Left), 1);
+    assert!(a.input_note().is_some());
+    // Emptying the box clears it.
+    a.on_key_at(ctrl('u'), 2);
+    assert!(a.input_note().is_none());
+}

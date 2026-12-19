@@ -55,11 +55,22 @@ const TURN_PROMPT_MAX: usize = 400;
 /// A message waiting to be sent to the relay (drained by the event loop).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Outgoing {
+    /// Matches the send to its result (`on_send_done`); 0 for raw commands.
+    pub id: u64,
     pub text: String,
     /// Sent while the halves were already thinking (Alt+Enter, steer now).
     pub steer: bool,
     /// Where it goes.
     pub dest: Dest,
+}
+
+/// A relay message sent but not yet confirmed: what to put back if it fails.
+#[derive(Clone, Debug)]
+struct InFlight {
+    id: u64,
+    text: String,
+    sent_ms: u64,
+    from_queue: bool,
 }
 
 /// Where an outgoing message is delivered.
@@ -365,6 +376,9 @@ pub struct App {
     /// The box was left on purpose (Esc on an empty box): single-key shortcuts
     /// (`c`, `x`, `?`, `Q Q`) act. Otherwise, in a chat, typing refocuses the box.
     blur_shortcuts: bool,
+    /// A paste was cut at the character limit; the note stays until the box is
+    /// sent or emptied.
+    paste_trimmed: bool,
     /// `^c` / `^q` pressed once and waiting for the confirming press.
     quit_pending: Option<(char, Instant)>,
     /// One-line notice for the input box (e.g. a paste was trimmed); cleared by the next key.
@@ -385,6 +399,11 @@ pub struct App {
     new_below: bool,
     send_error: Option<String>,
     outbox: Vec<Outgoing>,
+    /// Relay sends whose result has not come back yet.
+    inflight: Vec<InFlight>,
+    next_send_id: u64,
+    /// The message being sent came out of the queue (see `send_message`).
+    from_queue: bool,
     /// Popup menu, message queue and interrupt timer (see `composer.rs`).
     pub cx: Composer,
     turns: Vec<Turn>,
@@ -428,6 +447,7 @@ impl App {
             input: InputBuf::new(),
             input_focused: false,
             blur_shortcuts: false,
+            paste_trimmed: false,
             quit_pending: None,
             input_note: None,
             next_image_seq: 1,
@@ -439,6 +459,9 @@ impl App {
             new_below: false,
             send_error: None,
             outbox: Vec::new(),
+            inflight: Vec::new(),
+            next_send_id: 1,
+            from_queue: false,
             cx: Composer::default(),
             turns: Vec::new(),
             scroll: 0,
@@ -711,7 +734,7 @@ impl App {
             ^ (self.input.len() as u64 ^ ((self.input.cursor() as u64) << 8))
             ^ (u64::from(self.help_open) << 52)
             ^ (u64::from(self.new_below) << 51)
-            ^ (u64::from(self.input_note.is_some()) << 50)
+            ^ (u64::from(self.input_note().is_some()) << 50)
             ^ u64::from(self.send_error.is_some())
             ^ (self.approvals.epoch(crate::telemetry::now_ms()) << 20)
             ^ self.peek.epoch().rotate_left(7)
@@ -1214,7 +1237,10 @@ impl App {
     }
     /// A short notice for the chat box (`None` when there is none).
     pub fn input_note(&self) -> Option<&'static str> {
-        self.input_note
+        self.input_note.or_else(|| {
+            (self.paste_trimmed && !self.input.is_empty())
+                .then_some("paste cut at the character limit")
+        })
     }
 
     // -- mouse and paste ----------------------------------------------------
@@ -1371,10 +1397,12 @@ impl App {
             self.input_note = trimmed.then_some("limit reached");
             return;
         }
-        self.input_note = self
-            .input
-            .insert_str(text)
-            .then_some("pasted text trimmed to the limit");
+        if self.input.is_empty() {
+            self.paste_trimmed = false;
+        }
+        if self.input.insert_str(text) {
+            self.paste_trimmed = true;
+        }
     }
 
     fn paste_dir(&self) -> PathBuf {
@@ -1492,7 +1520,16 @@ impl App {
         self.set_expanded(false, now_ms);
         self.mo.send_start = Some(now_ms);
         if self.chat.is_some() {
+            let id = self.next_send_id;
+            self.next_send_id += 1;
+            self.inflight.push(InFlight {
+                id,
+                text: text.clone(),
+                sent_ms: now_ms,
+                from_queue: std::mem::take(&mut self.from_queue),
+            });
             self.outbox.push(Outgoing {
+                id,
                 text,
                 steer,
                 dest: Dest::Relay,
@@ -1600,6 +1637,7 @@ impl App {
                 }
                 for (half, t) in sends {
                     self.outbox.push(Outgoing {
+                        id: 0,
                         text: t,
                         steer: false,
                         dest: Dest::Raw(half),
@@ -1710,7 +1748,9 @@ impl App {
             return;
         }
         let text = self.cx.queue.remove(0);
+        self.from_queue = true;
         self.send_message(text, false, now_ms);
+        self.from_queue = false;
     }
 
     /// Toggle the in-TUI Peek overlay (`^p`).
@@ -1812,6 +1852,41 @@ impl App {
     /// Messages queued for the relay since the last call.
     pub fn take_outbox(&mut self) -> Vec<Outgoing> {
         std::mem::take(&mut self.outbox)
+    }
+
+    /// A relay send (see [`Outgoing::id`]) finished. On failure the message is
+    /// not lost: its ghost turn goes away and the text comes back into the box
+    /// (or to the front of the paused queue), with the error shown.
+    pub fn on_send_done(&mut self, id: u64, res: Result<(), String>, now_ms: u64) {
+        let sent = self
+            .inflight
+            .iter()
+            .position(|f| f.id == id)
+            .map(|i| self.inflight.remove(i));
+        let Err(e) = res else { return };
+        let mut note = e;
+        if let Some(f) = sent {
+            if let Some(i) = self
+                .turns
+                .iter()
+                .rposition(|t| t.sent_ms == f.sent_ms && t.answer.is_none())
+            {
+                self.turns.remove(i);
+                self.view_back = 0;
+                self.scroll = 0;
+            }
+            if f.from_queue {
+                self.cx.queue.insert(0, f.text);
+                self.cx.paused = true;
+                note.push_str(" · back in the queue (Enter retries)");
+            } else if self.input.is_empty() {
+                self.input.insert_str(&f.text);
+                note.push_str(" · not sent, Enter retries");
+            } else {
+                note.push_str(" · not sent, Up recalls it");
+            }
+        }
+        self.on_send_result(Err(note), now_ms);
     }
 
     /// The background send finished: show the error, or nothing on success.
@@ -2494,6 +2569,7 @@ mod tests {
         assert_eq!(
             out,
             vec![Outgoing {
+                id: out[0].id,
                 text: "build it".into(),
                 steer: false,
                 dest: Dest::Relay
