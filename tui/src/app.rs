@@ -2530,6 +2530,9 @@ mod tests {
             row: 10,
             modifiers: KeyModifiers::NONE,
         };
+        // Prime last_scroll_ms so the measured ticks are not a fresh scroll
+        // and the edge_since path is what steps to the earlier turn.
+        a.on_mouse(ev, 4960);
         for i in 0..10u64 {
             a.on_mouse(ev, 5000 + i * 50);
         }
