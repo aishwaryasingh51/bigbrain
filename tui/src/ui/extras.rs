@@ -52,18 +52,25 @@ pub fn draw_transcript(f: &mut Frame, app: &App, pal: Pal) {
         let label = format!(" {} new answer ", pal.glyph("↓", "v"));
         let w = label.width() as u16;
         if vis.width > w + 4 {
+            let px = vis.right().saturating_sub(w + 2);
+            let py = vis.bottom() - 1;
+            app.record_new_pill(Rect::new(px, py, w, 1));
             put(
                 f.buffer_mut(),
                 vis,
-                vis.right().saturating_sub(w + 2),
-                vis.bottom() - 1,
+                px,
+                py,
                 &label,
                 Style::new()
                     .fg(pal.c(theme::BG))
                     .bg(pal.c(theme::IRIS))
                     .add_modifier(Modifier::BOLD),
             );
+        } else {
+            app.record_new_pill(Rect::default());
         }
+    } else {
+        app.record_new_pill(Rect::default());
     }
 }
 
@@ -90,10 +97,7 @@ const HELP: &[(&str, &str)] = &[
         "word jump, delete word, kill to end",
     ),
     ("Up / Down", "earlier messages"),
-    (
-        "PgUp / PgDn, wheel",
-        "scroll the answer, then earlier turns",
-    ),
+    ("PgUp / PgDn, wheel", "scroll the transcript"),
     ("Esc", "leave the box"),
     ("Not typing", ""),
     ("i or Enter", "type"),

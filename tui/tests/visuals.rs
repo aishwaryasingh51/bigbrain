@@ -63,8 +63,8 @@ fn peek_pill_scrim_and_tinted_divider() {
     let mut app = App::new(Screen::Idle, 1.0, false, false, ColorTier::TrueColor);
     app.peek.open_overlay(Half::Opus, 100);
     let buf = draw(&app, 140, 40);
-    // modal_rect for 140x40: 88% wide (123, capped 132), 82% tall (32), centred.
-    let modal = ratatui::layout::Rect::new(8, 4, 123, 32);
+    // modal_rect for 140x40: 88% wide (123, capped 132), 88% tall (35, capped 46), centred.
+    let modal = ratatui::layout::Rect::new(8, 2, 123, 35);
     let hdr_y = modal.y + 1;
     let find = |s: &str| {
         (modal.x..modal.right()).find(|&x| {
@@ -73,8 +73,8 @@ fn peek_pill_scrim_and_tinted_divider() {
             })
         })
     };
-    let opus = find("[1] Opus").expect("opus tab");
-    let neon = find("[2] Neon").expect("neon tab");
+    let opus = find("[1]").expect("opus tab");
+    let neon = find("[2]").expect("neon tab");
     assert_ne!(
         buf[(opus, hdr_y)].bg,
         buf[(neon, hdr_y)].bg,

@@ -765,13 +765,18 @@ pub(crate) fn render_axons(
     }
 
     let cx = w / 2;
-    for limb in limbs.iter().take(shown) {
-        if y >= h {
-            break;
-        }
-        if limb.done && limb.progress < 0.999 && limb.progress > 0.85 {
-            continue;
-        }
+    let visible: Vec<&Limb> = limbs
+        .iter()
+        .filter(|limb| !(limb.done && limb.progress < 0.999 && limb.progress > 0.85))
+        .collect();
+    let fit_rows = usize::from(h.saturating_sub(y));
+    let total = visible.len();
+    if fit_rows == 0 || total == 0 {
+        return overlays;
+    }
+
+    let max_label_w = usize::from(w.saturating_sub(2)).max(1);
+    let format_limb = |limb: &Limb, budget: usize| -> (String, Color, bool) {
         let col = pool_color(limb.pool);
         let glyph = match (limb.done, ascii) {
             (true, true) => "*",
@@ -779,10 +784,9 @@ pub(crate) fn render_axons(
             (false, true) => "o",
             (false, false) => "◉",
         };
-        let max_label_w = usize::from(w.saturating_sub(2)).max(1);
         let label = truncate_to_width(
             &format!("{glyph} {}", format_tip_label(limb, ascii)),
-            max_label_w,
+            budget,
             "…",
         );
         let lab_col = if limb.featured {
@@ -790,22 +794,46 @@ pub(crate) fn render_axons(
         } else {
             theme::lerp(col, theme::BG, 0.10)
         };
+        (label, lab_col, limb.featured)
+    };
+
+    if total > fit_rows && fit_rows == 1 {
+        let more = format!(" +{}", total - 1);
+        let budget = max_label_w.saturating_sub(more.width()).max(1);
+        let (mut label, lab_col, is_bold) = format_limb(visible[0], budget);
+        label.push_str(&more);
         overlays.push(TextOverlay {
             x: cx,
             y,
             text: label,
             color: lab_col,
-            bold: limb.featured,
+            bold: is_bold,
+            centred: true,
+        });
+        return overlays;
+    }
+
+    let overflow = total > fit_rows;
+    let limb_rows = if overflow { fit_rows - 1 } else { total };
+    for limb in visible.iter().take(limb_rows) {
+        let (label, lab_col, is_bold) = format_limb(limb, max_label_w);
+        overlays.push(TextOverlay {
+            x: cx,
+            y,
+            text: label,
+            color: lab_col,
+            bold: is_bold,
             centred: true,
         });
         y = y.saturating_add(1);
     }
 
-    if badge && y < h {
+    if overflow && y < h {
+        let hidden = total - limb_rows;
         overlays.push(TextOverlay {
             x: cx,
             y,
-            text: format!("+{}", limbs.len() - 5),
+            text: format!("+{hidden} more"),
             color: theme::MUTED,
             bold: false,
             centred: true,
@@ -951,6 +979,33 @@ mod tests {
             assert_eq!(labels.len(), 5);
             assert_no_overlap_or_clip(&labels, w);
         }
+    }
+
+    #[test]
+    fn stacked_fallback_shows_overflow_count() {
+        let limbs = vec![
+            mk_limb("flash-lite", "inspecting alpha", true),
+            mk_limb("hydrogen", "editing beta", true),
+            mk_limb("sonnet", "reviewing gamma", true),
+            mk_limb("opus", "checking delta", true),
+        ];
+        // cy = 2.0 -> avail_below = 1 (h = 4)
+        let mut c1 = StageCanvas::new(Rect::new(0, 0, 80, 4), ColorTier::TrueColor);
+        let ov1 = render_axons(&mut c1, &limbs, 40.0, 2.0, 1.0, false);
+        let texts1: Vec<&str> = ov1.iter().map(|o| o.text.as_str()).collect();
+        assert!(
+            texts1.iter().any(|t| t.contains("+3")),
+            "expected +3 in {texts1:?}"
+        );
+
+        // cy = 2.0 -> avail_below = 2 (h = 5)
+        let mut c2 = StageCanvas::new(Rect::new(0, 0, 80, 5), ColorTier::TrueColor);
+        let ov2 = render_axons(&mut c2, &limbs, 40.0, 2.0, 1.0, false);
+        let texts2: Vec<&str> = ov2.iter().map(|o| o.text.as_str()).collect();
+        assert!(
+            texts2.iter().any(|t| t.contains("+2 more")),
+            "expected +2 more in {texts2:?}"
+        );
     }
 
     #[test]

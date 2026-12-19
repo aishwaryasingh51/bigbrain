@@ -18,7 +18,7 @@ pub(crate) fn modal_rect(area: Rect) -> Rect {
     }
     let target_w = ((u32::from(area.width) * 88) / 100) as u16;
     let w = target_w.clamp(28, 132).min(area.width);
-    let target_h = ((u32::from(area.height) * 82) / 100) as u16;
+    let target_h = ((u32::from(area.height) * 88) / 100) as u16;
     let h = target_h.clamp(8, 46).min(area.height);
     let x = area.x + area.width.saturating_sub(w) / 2;
     let y = area.y + area.height.saturating_sub(h) / 2;
@@ -141,28 +141,63 @@ fn draw_header(
     let on_card = |c: Color| pal.fg(c).bg(pal.c(theme::CARD));
     let mut x = inner.x;
 
-    // Accented pill for the active tab (tinted card + bold hemisphere colour),
-    // muted text for the other one.
-    let pill = |half: Half| {
-        if app.peek.half == half {
-            let col = half_colour(app, half);
-            bold(pal.fg(col).bg(pal.mix(theme::CARD, col, 0.22)))
-        } else {
-            on_card(theme::MUTED)
-        }
-    };
-    let opus_lbl = " [1] Opus ";
-    let neon_lbl = " [2] Neon ";
+    let lw = app.live_wing(Half::Opus).zip(app.live_wing(Half::Neon));
+    let (o_tone, n_tone, _no_pair) = super::wing_tones(app, lw.as_ref());
+    let o_style = super::style_wing(Half::Opus, o_tone, pal, false, app.wing_amber(Half::Opus));
+    let n_style = super::style_wing(Half::Neon, n_tone, pal, false, app.wing_amber(Half::Neon));
     let w_avail = usize::from(inner.width);
+    let draw_tab = |buf: &mut ratatui::buffer::Buffer,
+                    x: u16,
+                    half: Half,
+                    key: &str,
+                    name: &str,
+                    glyph: &str,
+                    dot_col: Color|
+     -> u16 {
+        let active = app.peek.half == half;
+        let bg = if active {
+            pal.mix(theme::CARD, half_colour(app, half), 0.22)
+        } else {
+            pal.c(theme::CARD)
+        };
+        let base_st = if active {
+            bold(pal.fg(half_colour(app, half)).bg(bg))
+        } else {
+            pal.fg(theme::MUTED).bg(bg)
+        };
+        let dot_st = pal.fg(dot_col).bg(bg);
+        let pre = format!(" [{key}] ");
+        let post = format!(" {name} ");
+        let total = pre.width() + glyph.width() + post.width();
+        if usize::from(x.saturating_sub(inner.x)) + total <= w_avail {
+            put(buf, inner, x, y, &pre, base_st);
+            let gx = x.saturating_add(pre.width() as u16);
+            put(buf, inner, gx, y, glyph, dot_st);
+            let nx = gx.saturating_add(glyph.width() as u16);
+            put(buf, inner, nx, y, &post, base_st);
+            return x.saturating_add(total as u16 + 1);
+        }
+        x
+    };
 
-    if w_avail >= opus_lbl.width() {
-        put(buf, inner, x, y, opus_lbl, pill(Half::Opus));
-        x = x.saturating_add(opus_lbl.width() as u16 + 1);
-    }
-    if usize::from(x.saturating_sub(inner.x)) + neon_lbl.width() <= w_avail {
-        put(buf, inner, x, y, neon_lbl, pill(Half::Neon));
-        x = x.saturating_add(neon_lbl.width() as u16 + 1);
-    }
+    x = draw_tab(
+        buf,
+        x,
+        Half::Opus,
+        "1",
+        "Opus",
+        o_style.glyph,
+        o_style.l1_col,
+    );
+    x = draw_tab(
+        buf,
+        x,
+        Half::Neon,
+        "2",
+        "Neon",
+        n_style.glyph,
+        n_style.l1_col,
+    );
     if let Some(term) = app.peek.active_terminal() {
         let term_lbl = format!("({term})");
         if usize::from(x.saturating_sub(inner.x)) + term_lbl.width() <= w_avail {
@@ -277,8 +312,8 @@ mod tests {
     fn renders_opus_and_neon_tabs_content_and_footer_at_140x40() {
         let mut a = peek_app(false);
         let out = render_to_string(&a, 140, 40);
-        assert!(out.contains("[1] Opus"));
-        assert!(out.contains("[2] Neon"));
+        assert!(out.contains("[1]") && out.contains("Opus"));
+        assert!(out.contains("[2]") && out.contains("Neon"));
         assert!(out.contains("(t5g)"));
         assert!(out.contains("FOLLOW"));
         assert!(out.contains("first line"));

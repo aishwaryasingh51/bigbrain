@@ -42,6 +42,54 @@ fn wrap(s: &str, width: usize) -> Vec<String> {
     lines
 }
 
+/// Wrap a multi-line user prompt to `width` columns, preserving `\n` paragraphs
+/// and hard-wrapping unbroken tokens (long URLs, multibyte UTF-8, emoji) safely
+/// at char boundaries.
+pub(crate) fn wrap_prompt_lines(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut out = Vec::new();
+    for para in text.split('\n') {
+        let mut cur = String::new();
+        let mut cur_w = 0usize;
+        let mut had_word = false;
+        for word in para.split_whitespace() {
+            had_word = true;
+            let ww = word.width();
+            if cur_w > 0 && cur_w + 1 + ww > width {
+                out.push(std::mem::take(&mut cur));
+                cur_w = 0;
+            }
+            if cur_w > 0 {
+                cur.push(' ');
+                cur_w += 1;
+            }
+            if cur_w + ww <= width {
+                cur.push_str(word);
+                cur_w += ww;
+            } else {
+                for ch in word.chars() {
+                    let cw = ch.width().unwrap_or(0);
+                    if cur_w > 0 && cur_w + cw > width {
+                        out.push(std::mem::take(&mut cur));
+                        cur_w = 0;
+                    }
+                    cur.push(ch);
+                    cur_w += cw;
+                }
+            }
+        }
+        if !had_word {
+            out.push(String::new());
+        } else if !cur.is_empty() {
+            out.push(cur);
+        }
+    }
+    if out.is_empty() {
+        out.push(String::new());
+    }
+    out
+}
+
 pub fn draw(f: &mut Frame, app: &App, pal: Pal, area: Rect) {
     draw_at(f, app, pal, area, crate::telemetry::now_ms());
 }
@@ -857,10 +905,10 @@ fn chip_colors(pal: Pal, m: crate::app::Motion) -> ChipColors {
 
 fn draw_disagreement_chip(
     f: &mut Frame,
-    app: &App,
     pal: Pal,
     chip: Rect,
     disagreements: &[Disagreement],
+    expanded: bool,
     m: crate::app::Motion,
 ) {
     if chip.height == 0 || disagreements.is_empty() {
@@ -886,7 +934,7 @@ fn draw_disagreement_chip(
     } else {
         format!(" {n} disagreements")
     };
-    let suffix = if app.expanded() {
+    let suffix = if expanded {
         "[Tab to collapse]"
     } else {
         "[Tab to expand]"
@@ -1088,6 +1136,532 @@ fn draw_disagreement_panel(
     }
 }
 
+enum BlockKind<'a> {
+    Prompt {
+        lines: Vec<String>,
+    },
+    Gap,
+    Answer {
+        turn_idx: usize,
+        rows: Vec<MdRow>,
+        body_w: usize,
+    },
+    Pending,
+    Agreed {
+        turn_idx: usize,
+    },
+    Chip {
+        turn_idx: usize,
+        disagreements: &'a [Disagreement],
+        expanded: bool,
+    },
+    Panel {
+        disagreements: &'a [Disagreement],
+        alpha: f32,
+    },
+}
+
+struct VBlock<'a> {
+    start: usize,
+    len: usize,
+    kind: BlockKind<'a>,
+}
+
+const TURN_CACHE_MAX_ENTRIES: usize = 512;
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+fn pal_cache_key(pal: Pal) -> (u8, bool) {
+    let tier = match pal.tier {
+        theme::ColorTier::TrueColor => 0,
+        theme::ColorTier::Color256 => 1,
+        theme::ColorTier::Ansi16 => 2,
+        theme::ColorTier::NoColor => 3,
+    };
+    (tier, pal.ascii)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct TurnFingerprint {
+    prompt_len: usize,
+    prompt_hash: u64,
+    answer_id_hash: u64,
+    answer_body_len: usize,
+    answer_body_hash: u64,
+    disagreements_len: usize,
+    expanded: bool,
+    is_last: bool,
+    revealed_chars: Option<usize>,
+}
+
+impl TurnFingerprint {
+    fn for_turn(turn: &crate::app::Turn, is_last: bool, revealing: bool, reveal_n: usize) -> Self {
+        let prompt_src = if !turn.prompt.is_empty() {
+            turn.prompt.as_str()
+        } else if let Some(doc) = &turn.answer {
+            doc.prompt.as_str()
+        } else {
+            ""
+        };
+        let (answer_id_hash, answer_body_len, answer_body_hash, disagreements_len) =
+            match &turn.answer {
+                Some(doc) => (
+                    fnv1a_64(doc.id.as_bytes()),
+                    doc.markdown.len(),
+                    fnv1a_64(doc.markdown.as_bytes()),
+                    doc.disagreements.len(),
+                ),
+                None => (0, 0, 0, 0),
+            };
+        Self {
+            prompt_len: prompt_src.len(),
+            prompt_hash: fnv1a_64(prompt_src.as_bytes()),
+            answer_id_hash,
+            answer_body_len,
+            answer_body_hash,
+            disagreements_len,
+            expanded: turn.expanded,
+            is_last,
+            revealed_chars: if is_last && revealing {
+                Some(reveal_n)
+            } else {
+                None
+            },
+        }
+    }
+}
+
+struct CachedTurnRows {
+    prompt_lines: Vec<String>,
+    answer_rows: Vec<MdRow>,
+}
+
+struct TurnRowCache {
+    width: u16,
+    pal_key: (u8, bool),
+    entries: std::collections::HashMap<TurnFingerprint, CachedTurnRows>,
+    #[cfg(test)]
+    hits: usize,
+    #[cfg(test)]
+    misses: usize,
+}
+
+impl TurnRowCache {
+    fn new() -> Self {
+        Self {
+            width: 0,
+            pal_key: (0, false),
+            entries: std::collections::HashMap::new(),
+            #[cfg(test)]
+            hits: 0,
+            #[cfg(test)]
+            misses: 0,
+        }
+    }
+
+    fn get_or_build(
+        &mut self,
+        tw: u16,
+        pal: Pal,
+        fp: TurnFingerprint,
+        build: impl FnOnce() -> CachedTurnRows,
+    ) -> (Vec<String>, Vec<MdRow>) {
+        let pal_key = pal_cache_key(pal);
+        if self.width != tw
+            || self.pal_key != pal_key
+            || self.entries.len() > TURN_CACHE_MAX_ENTRIES
+        {
+            self.entries.clear();
+            self.width = tw;
+            self.pal_key = pal_key;
+        }
+        if let Some(cached) = self.entries.get(&fp) {
+            #[cfg(test)]
+            {
+                self.hits += 1;
+            }
+            return (cached.prompt_lines.clone(), cached.answer_rows.clone());
+        }
+        #[cfg(test)]
+        {
+            self.misses += 1;
+        }
+        let built = build();
+        let out = (built.prompt_lines.clone(), built.answer_rows.clone());
+        self.entries.insert(fp, built);
+        out
+    }
+
+    #[cfg(test)]
+    fn reset_stats(&mut self) {
+        self.hits = 0;
+        self.misses = 0;
+    }
+}
+
+thread_local! {
+    static TURN_ROW_CACHE: std::cell::RefCell<TurnRowCache> =
+        std::cell::RefCell::new(TurnRowCache::new());
+}
+
+/// Render a continuous chronological stacked transcript of all turns, slicing
+/// only rows in `scroll..scroll + view_h` into the Ratatui buffer.
+#[allow(clippy::too_many_arguments)]
+fn draw_stacked_turns(
+    f: &mut Frame,
+    app: &App,
+    pal: Pal,
+    thread: Rect,
+    tw: u16,
+    x0: u16,
+    now_ms: u64,
+    m: crate::app::Motion,
+    bubble_p: f32,
+    rail_p: f32,
+) -> bool {
+    let turns = app.turns();
+    let n_turns = turns.len();
+    let body_w = usize::from(tw.saturating_sub(5)).max(1);
+    let prompt_inner_w = usize::from(tw.saturating_sub(9)).max(1);
+    let view_h = usize::from(thread.height);
+    let mut blocks: Vec<VBlock<'_>> = Vec::new();
+    let mut cursor = 0usize;
+
+    fn push<'a>(blocks: &mut Vec<VBlock<'a>>, cursor: &mut usize, len: usize, kind: BlockKind<'a>) {
+        if len > 0 {
+            blocks.push(VBlock {
+                start: *cursor,
+                len,
+                kind,
+            });
+            *cursor += len;
+        }
+    }
+
+    for (turn_idx, turn) in turns.iter().enumerate() {
+        let is_last = turn_idx + 1 == n_turns;
+        let revealing = turn.answer.is_some() && is_last && app.reveal_in_progress(now_ms);
+        let reveal_n = if revealing {
+            app.revealed_chars(now_ms)
+        } else {
+            0
+        };
+        let fp = TurnFingerprint::for_turn(turn, is_last, revealing, reveal_n);
+        let (wrapped, mut rows) = TURN_ROW_CACHE.with(|cache| {
+            cache.borrow_mut().get_or_build(tw, pal, fp, || {
+                let raw_prompt = if !turn.prompt.is_empty() {
+                    strip_escapes(&turn.prompt)
+                } else if let Some(doc) = &turn.answer {
+                    strip_escapes(&doc.prompt)
+                } else {
+                    String::new()
+                };
+                let cleaned = crate::telemetry::footer::clean_prompt(&raw_prompt);
+                let prompt_lines = wrap_prompt_lines(&cleaned, prompt_inner_w);
+                let answer_rows = if let Some(doc) = &turn.answer {
+                    let clean_md = if doc
+                        .markdown
+                        .bytes()
+                        .any(|b| b == 0x1b || (b < 0x20 && b != b'\n' && b != b'\t'))
+                    {
+                        strip_escapes(&doc.markdown)
+                    } else {
+                        doc.markdown.clone()
+                    };
+                    let shown_md = if revealing {
+                        match clean_md.char_indices().nth(reveal_n) {
+                            Some((idx, _)) => &clean_md[..idx],
+                            None => &clean_md,
+                        }
+                    } else {
+                        &clean_md
+                    };
+                    render_markdown(shown_md, pal, body_w)
+                } else {
+                    Vec::new()
+                };
+                CachedTurnRows {
+                    prompt_lines,
+                    answer_rows,
+                }
+            })
+        });
+        let bubble_h = wrapped.len() + 2;
+        push(
+            &mut blocks,
+            &mut cursor,
+            bubble_h,
+            BlockKind::Prompt { lines: wrapped },
+        );
+
+        if let Some(doc) = &turn.answer {
+            if revealing {
+                let caret_col = if app.animating() {
+                    let pulse = 0.5 + 0.5 * (app.t * 6.0).sin();
+                    pal.tween(theme::IRIS, theme::TEXT, pulse * 0.72)
+                } else {
+                    pal.c(theme::IRIS)
+                };
+                let caret = Span::styled(pal.glyph("▌", "_"), Style::new().fg(caret_col));
+                if let Some(last) = rows.last_mut() {
+                    let last_w: usize = last.spans.iter().map(|s| s.content.width()).sum();
+                    if last_w < body_w {
+                        last.spans.push(caret);
+                    } else {
+                        rows.push(MdRow {
+                            spans: vec![caret],
+                            is_blank: false,
+                            is_code: false,
+                        });
+                    }
+                } else {
+                    rows.push(MdRow {
+                        spans: vec![caret],
+                        is_blank: false,
+                        is_code: false,
+                    });
+                }
+            }
+            if !rows.is_empty() {
+                push(&mut blocks, &mut cursor, 1, BlockKind::Gap);
+                let len = rows.len();
+                push(
+                    &mut blocks,
+                    &mut cursor,
+                    len,
+                    BlockKind::Answer {
+                        turn_idx,
+                        rows,
+                        body_w,
+                    },
+                );
+            }
+            if doc.disagreements.is_empty() {
+                push(&mut blocks, &mut cursor, 1, BlockKind::Gap);
+                push(&mut blocks, &mut cursor, 1, BlockKind::Agreed { turn_idx });
+            } else {
+                push(&mut blocks, &mut cursor, 1, BlockKind::Gap);
+                push(
+                    &mut blocks,
+                    &mut cursor,
+                    3,
+                    BlockKind::Chip {
+                        turn_idx,
+                        disagreements: &doc.disagreements,
+                        expanded: turn.expanded,
+                    },
+                );
+                if turn.expanded {
+                    let (target_panel_h, _) =
+                        expanded_panel_height(&doc.disagreements, tw, thread.height, 3);
+                    let anim_h = if is_last && app.animating() {
+                        (f32::from(target_panel_h) * m.expand).round() as u16
+                    } else {
+                        target_panel_h
+                    };
+                    if anim_h > 0 {
+                        push(
+                            &mut blocks,
+                            &mut cursor,
+                            usize::from(anim_h),
+                            BlockKind::Panel {
+                                disagreements: &doc.disagreements,
+                                alpha: if is_last && app.animating() {
+                                    m.expand
+                                } else {
+                                    1.0
+                                },
+                            },
+                        );
+                    }
+                }
+            }
+        } else if is_last {
+            push(&mut blocks, &mut cursor, 1, BlockKind::Gap);
+            push(&mut blocks, &mut cursor, 1, BlockKind::Pending);
+        }
+        // Non-last unanswered turns omit "No answer yet" so rapid prompts stack cleanly.
+
+        if !is_last {
+            push(&mut blocks, &mut cursor, 1, BlockKind::Gap);
+        }
+    }
+
+    let total_rows = cursor;
+    let max_scroll = total_rows.saturating_sub(view_h);
+    let scroll = if app.follow() {
+        max_scroll
+    } else {
+        app.scroll().min(max_scroll)
+    };
+    let card_rect = Rect::new(x0, thread.y, tw, thread.height);
+    app.record_thread(card_rect, total_rows);
+
+    let view_end = scroll + view_h;
+    let mut chip_hits = Vec::new();
+    let mut copy_turn: Option<usize> = None;
+
+    let bubble_border = pal.tween(theme::BG, theme::BORDER, bubble_p);
+    let bubble_bg = pal.tween(theme::BG, theme::CARD, bubble_p);
+    let you_col = pal.tween(theme::BG, theme::MUTED, bubble_p);
+    let prompt_col = pal.tween(theme::BG, theme::TEXT, bubble_p);
+
+    for b in &blocks {
+        let b_end = b.start + b.len;
+        if b_end <= scroll || b.start >= view_end {
+            continue;
+        }
+        let vis_start = b.start.max(scroll);
+        let vis_end = b_end.min(view_end);
+        let y_screen = thread.y + (vis_start - scroll) as u16;
+        let h_screen = (vis_end - vis_start) as u16;
+        let local_skip = vis_start - b.start;
+        let rect = Rect::new(x0, y_screen, tw, h_screen);
+
+        match &b.kind {
+            BlockKind::Gap => {}
+            BlockKind::Prompt { lines } => {
+                // Draw only the visible rows of the rounded prompt card.
+                let buf = f.buffer_mut();
+                let top_ch = if pal.ascii { "-" } else { "─" };
+                let side_ch = if pal.ascii { "|" } else { "│" };
+                let tl = if pal.ascii { "+" } else { "╭" };
+                let tr = if pal.ascii { "+" } else { "╮" };
+                let bl = if pal.ascii { "+" } else { "╰" };
+                let br = if pal.ascii { "+" } else { "╯" };
+                let border_st = Style::new().fg(bubble_border).bg(bubble_bg);
+                let inner_st = Style::new().bg(bubble_bg);
+                for dy in 0..h_screen {
+                    let row_in_block = local_skip + usize::from(dy);
+                    let sy = y_screen + dy;
+                    for dx in 0..tw {
+                        if let Some(cell) = buf.cell_mut((x0 + dx, sy)) {
+                            cell.set_style(inner_st);
+                            cell.set_symbol(" ");
+                        }
+                    }
+                    if row_in_block == 0 {
+                        let line = format!(
+                            "{tl}{}{tr}",
+                            top_ch.repeat(usize::from(tw.saturating_sub(2)))
+                        );
+                        put(buf, rect, x0, sy, &line, border_st);
+                    } else if row_in_block + 1 == b.len {
+                        let line = format!(
+                            "{bl}{}{br}",
+                            top_ch.repeat(usize::from(tw.saturating_sub(2)))
+                        );
+                        put(buf, rect, x0, sy, &line, border_st);
+                    } else {
+                        put(buf, rect, x0, sy, side_ch, border_st);
+                        put(buf, rect, x0 + tw.saturating_sub(1), sy, side_ch, border_st);
+                        let li = row_in_block - 1;
+                        if let Some(txt) = lines.get(li) {
+                            let content_x = x0 + 2;
+                            if li == 0 {
+                                put(
+                                    buf,
+                                    rect,
+                                    content_x,
+                                    sy,
+                                    "you  ",
+                                    Style::new().fg(you_col).bg(bubble_bg),
+                                );
+                                put(
+                                    buf,
+                                    rect,
+                                    content_x + 5,
+                                    sy,
+                                    txt,
+                                    Style::new().fg(prompt_col).bg(bubble_bg),
+                                );
+                            } else {
+                                put(
+                                    buf,
+                                    rect,
+                                    content_x + 5,
+                                    sy,
+                                    txt,
+                                    Style::new().fg(prompt_col).bg(bubble_bg),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            BlockKind::Answer {
+                turn_idx,
+                rows,
+                body_w,
+            } => {
+                copy_turn = Some(*turn_idx);
+                draw_answer_rows(f, pal, rect, rows, local_skip, *body_w, rail_p);
+            }
+            BlockKind::Pending => {
+                put(
+                    f.buffer_mut(),
+                    rect,
+                    x0 + 2,
+                    y_screen,
+                    pal.glyph("Waiting for answer…", "Waiting for answer..."),
+                    pal.fg(theme::MUTED),
+                );
+            }
+            BlockKind::Agreed { turn_idx } => {
+                copy_turn = Some(*turn_idx);
+                put(
+                    f.buffer_mut(),
+                    rect,
+                    x0 + 2,
+                    y_screen,
+                    pal.glyph("✦ Opus & Neon agreed", "* Opus & Neon agreed"),
+                    pal.fg(theme::MUTED),
+                );
+            }
+            BlockKind::Chip {
+                turn_idx,
+                disagreements,
+                expanded,
+            } => {
+                chip_hits.push((*turn_idx, rect));
+                if local_skip == 0 && h_screen == 3 {
+                    draw_disagreement_chip(f, pal, rect, disagreements, *expanded, m);
+                } else {
+                    // Partially clipped chip: render the visible line cleanly.
+                    let cc = chip_colors(pal, m);
+                    let bolt = pal.glyph("⚡", "!");
+                    let label = format!(" {bolt} {} disagreement(s)", disagreements.len());
+                    put(
+                        f.buffer_mut(),
+                        rect,
+                        x0 + 1,
+                        y_screen,
+                        &trunc(&label, usize::from(tw.saturating_sub(2))),
+                        Style::new().fg(cc.warn).bg(cc.bg),
+                    );
+                }
+            }
+            BlockKind::Panel {
+                disagreements,
+                alpha,
+            } => {
+                draw_disagreement_panel(f, app, pal, rect, disagreements, tw, *alpha);
+            }
+        }
+    }
+
+    app.record_chip_hits(chip_hits);
+    app.record_copy_turn(copy_turn);
+    total_rows > view_h
+}
+
 pub(crate) fn draw_thread_at(
     f: &mut Frame,
     app: &App,
@@ -1113,7 +1687,32 @@ pub(crate) fn draw_thread_at(
     let bubble_p = ((m.screen_in - 0.15) / 0.85).clamp(0.0, 1.0);
     let rail_p = ((m.screen_in - 0.25) / 0.75).clamp(0.0, 1.0);
 
-    // User bubble.
+    app.record_chip_hits(Vec::new());
+    app.record_copy_turn(None);
+
+    let turns = app.turns();
+    if !turns.is_empty() {
+        return draw_stacked_turns(f, app, pal, thread, tw, x0, now_ms, m, bubble_p, rail_p);
+    }
+
+    if app.live.is_some() {
+        let card = take(1);
+        put(
+            f.buffer_mut(),
+            card,
+            card.x + 2,
+            card.y,
+            pal.glyph(
+                "No answer yet — ask Big Brain below",
+                "No answer yet -- ask Big Brain below",
+            ),
+            pal.fg(theme::MUTED),
+        );
+        app.record_thread(card, 1);
+        return false;
+    }
+
+    // Demo fallback (no live telemetry and no turns).
     let bubble_slot = take(3);
     let bubble = if bubble_p < 0.45 && thread.height >= 6 {
         Rect {
@@ -1138,21 +1737,15 @@ pub(crate) fn draw_thread_at(
         .style(Style::new().bg(bubble_bg));
     let inner = block.inner(bubble);
     f.render_widget(block, bubble);
-    // The user's own submitted text wins; the relay's reworded prompt in the
-    // answer document is only a fallback (e.g. replayed history).
-    let prompt_str: String =
-        crate::telemetry::footer::clean_prompt(&match (app.viewed_turn(), app.current_answer()) {
-            (Some(t), _) if !t.prompt.is_empty() => strip_escapes(&t.prompt),
-            (_, Some(doc)) if !doc.prompt.is_empty() => strip_escapes(&doc.prompt),
-            _ => app.prompt_text(),
-        });
-    // One cell of padding between the border and the "you" label.
     let padded = Rect {
         x: inner.x + u16::from(inner.width > 1),
         width: inner.width.saturating_sub(1),
         ..inner
     };
-    let shown_prompt = trunc(&prompt_str, usize::from(padded.width).saturating_sub(5));
+    let shown_prompt = trunc(
+        &app.prompt_text(),
+        usize::from(padded.width).saturating_sub(5),
+    );
     f.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled("you  ", Style::new().fg(you_col)),
@@ -1160,237 +1753,7 @@ pub(crate) fn draw_thread_at(
         ])),
         padded,
     );
-    if app.turns().len() > 1 && bubble.height >= 1 {
-        let (i, n) = app.viewed_position();
-        let long = format!(" turn {i} of {n} · PgUp for earlier ");
-        let label = if i > 1 && bubble.width > long.width() as u16 + 24 {
-            long
-        } else {
-            format!(" turn {i} of {n} ")
-        };
-        let lw = label.width() as u16;
-        if bubble.width > lw + 6 {
-            put(
-                f.buffer_mut(),
-                bubble,
-                bubble.right().saturating_sub(lw + 2),
-                bubble.y,
-                &label,
-                Style::new().fg(you_col).bg(bubble_bg),
-            );
-        }
-    }
     take(1);
-
-    if let Some(doc) = app.current_answer() {
-        let clean_md = if doc
-            .markdown
-            .bytes()
-            .any(|b| b == 0x1b || (b < 0x20 && b != b'\n' && b != b'\t'))
-        {
-            strip_escapes(&doc.markdown)
-        } else {
-            doc.markdown.clone()
-        };
-        let reveal_n = app.revealed_chars(now_ms);
-        let revealing = app.reveal_in_progress(now_ms);
-        let shown_md = match clean_md.char_indices().nth(reveal_n) {
-            Some((idx, _)) => &clean_md[..idx],
-            None => &clean_md,
-        };
-        let body_w = usize::from(tw.saturating_sub(5)).max(1);
-        let mut rows = render_markdown(shown_md, pal, body_w);
-        if revealing {
-            let caret_col = if app.animating() {
-                let pulse = 0.5 + 0.5 * (app.t * 6.0).sin();
-                pal.tween(theme::IRIS, theme::TEXT, pulse * 0.72)
-            } else {
-                pal.c(theme::IRIS)
-            };
-            let caret = Span::styled(pal.glyph("▌", "_"), Style::new().fg(caret_col));
-            if let Some(last) = rows.last_mut() {
-                let last_w: usize = last.spans.iter().map(|s| s.content.width()).sum();
-                if last_w < body_w {
-                    last.spans.push(caret);
-                } else {
-                    rows.push(MdRow {
-                        spans: vec![caret],
-                        is_blank: false,
-                        is_code: false,
-                    });
-                }
-            } else {
-                rows.push(MdRow {
-                    spans: vec![caret],
-                    is_blank: false,
-                    is_code: false,
-                });
-            }
-        }
-
-        let avail = bottom.saturating_sub(y.get());
-        let total_rows = rows.len();
-
-        if doc.disagreements.is_empty() {
-            let footer_reserve = if avail >= 3 {
-                2_u16
-            } else if avail >= 1 {
-                1
-            } else {
-                0
-            };
-            let answer_h = u16::try_from(total_rows)
-                .unwrap_or(u16::MAX)
-                .min(avail.saturating_sub(footer_reserve));
-            let overflows = total_rows > usize::from(answer_h);
-            let scroll = app
-                .scroll()
-                .min(total_rows.saturating_sub(usize::from(answer_h)));
-
-            let card = take(answer_h);
-            app.record_thread(card, total_rows);
-            draw_answer_rows(f, pal, card, &rows, scroll, body_w, rail_p);
-
-            if bottom.saturating_sub(y.get()) >= 2 {
-                let spacer = take(1);
-                if overflows {
-                    let below = total_rows.saturating_sub(scroll + usize::from(answer_h));
-                    let hint = format!(
-                        "{}{} {}{} · PgUp/PgDn",
-                        pal.glyph("↑", "^"),
-                        scroll,
-                        pal.glyph("↓", "v"),
-                        below
-                    );
-                    let hw = hint.width() as u16;
-                    if spacer.width > hw + 2 {
-                        put(
-                            f.buffer_mut(),
-                            spacer,
-                            spacer.right().saturating_sub(hw),
-                            spacer.y,
-                            &hint,
-                            pal.fg(theme::MUTED),
-                        );
-                    }
-                }
-            }
-            if bottom > y.get() {
-                let agreed = take(1);
-                put(
-                    f.buffer_mut(),
-                    agreed,
-                    agreed.x + 2,
-                    agreed.y,
-                    pal.glyph("✦ Opus & Neon agreed", "* Opus & Neon agreed"),
-                    pal.fg(theme::MUTED),
-                );
-            }
-            return overflows;
-        }
-
-        let chip_h = 3_u16.min(avail);
-        let (panel_h, gap_h) = if m.expand > 0.01 {
-            let (target_panel_h, exp_gap_h) =
-                expanded_panel_height(&doc.disagreements, tw, avail, total_rows);
-            let anim_h = (f32::from(target_panel_h) * m.expand).round() as u16;
-            let gap = if anim_h > 0 {
-                exp_gap_h
-            } else {
-                u16::from(avail > chip_h)
-            };
-            (anim_h, gap)
-        } else {
-            (0, u16::from(avail > chip_h))
-        };
-        let answer_h = u16::try_from(total_rows)
-            .unwrap_or(u16::MAX)
-            .min(avail.saturating_sub(chip_h + panel_h + gap_h));
-        let overflows = total_rows > usize::from(answer_h);
-        let scroll = app
-            .scroll()
-            .min(total_rows.saturating_sub(usize::from(answer_h)));
-
-        let card = take(answer_h);
-        app.record_thread(card, total_rows);
-        draw_answer_rows(f, pal, card, &rows, scroll, body_w, rail_p);
-
-        if gap_h > 0 {
-            let spacer = take(1);
-            if overflows {
-                let below = total_rows.saturating_sub(scroll + usize::from(answer_h));
-                let hint = format!(
-                    "{}{} {}{} · PgUp/PgDn",
-                    pal.glyph("↑", "^"),
-                    scroll,
-                    pal.glyph("↓", "v"),
-                    below
-                );
-                let hw = hint.width() as u16;
-                if spacer.width > hw + 2 {
-                    put(
-                        f.buffer_mut(),
-                        spacer,
-                        spacer.right().saturating_sub(hw),
-                        spacer.y,
-                        &hint,
-                        pal.fg(theme::MUTED),
-                    );
-                }
-            }
-        }
-
-        let chip = take(chip_h);
-        draw_disagreement_chip(f, app, pal, chip, &doc.disagreements, m);
-
-        if m.expand > 0.01 && panel_h > 0 {
-            let panel = take(panel_h);
-            draw_disagreement_panel(f, app, pal, panel, &doc.disagreements, tw, m.expand);
-        }
-        return overflows;
-    }
-
-    if app.live.is_some() {
-        let card = take(1);
-        put(
-            f.buffer_mut(),
-            card,
-            card.x + 2,
-            card.y,
-            pal.glyph(
-                "No answer yet — ask Big Brain below",
-                "No answer yet -- ask Big Brain below",
-            ),
-            pal.fg(theme::MUTED),
-        );
-        // Record the thread (one screen, nothing to scroll) so the wheel and
-        // PgUp/PgDn can still step to earlier or later turns from here.
-        app.record_thread(card, 1);
-        let (i, n) = app.viewed_position();
-        let hint = match (i > 1, i < n) {
-            (true, true) => Some((
-                "PgUp for earlier · PgDn for later",
-                "PgUp for earlier - PgDn for later",
-            )),
-            (true, false) => Some(("PgUp or scroll for earlier", "PgUp or scroll for earlier")),
-            (false, true) => Some(("PgDn for later", "PgDn for later")),
-            (false, false) => None,
-        };
-        if let Some((fancy, plain)) = hint
-            && bottom.saturating_sub(y.get()) >= 3
-        {
-            let line = take(1);
-            put(
-                f.buffer_mut(),
-                line,
-                line.x + 2,
-                line.y,
-                pal.glyph(fancy, plain),
-                pal.fg(theme::MUTED),
-            );
-        }
-        return false;
-    }
 
     // Chip first (so it always keeps its rows), answer takes what is left.
     let target_panel_h: u16 = if tw >= 70 { 7 } else { 12 };
@@ -1780,17 +2143,18 @@ let x = 1;
             .collect::<Vec<_>>()
             .join("\n");
         let mut a = app_with_doc("long", &md, vec![], false);
-        let top = render_at(&a, 100, 26, 1000);
-        assert!(top.contains("Line 01"), "{top}");
-        assert!(top.contains("PgUp/PgDn"), "{top}");
-        assert!(top.contains("PgUp/PgDn scroll"), "{top}");
-
-        // Overscroll clamps cleanly and still shows the final lines
-        for _ in 0..20 {
-            a.on_key_at(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE), 1000);
-        }
+        // Auto-follow starts at the bottom showing the final lines.
         let bottom = render_at(&a, 100, 26, 1000);
         assert!(bottom.contains("Line 40"), "{bottom}");
+        assert!(bottom.contains("PgUp/PgDn scroll"), "{bottom}");
+
+        // Scrolling up reveals the earlier lines; overscroll clamps cleanly.
+        for _ in 0..20 {
+            a.on_key_at(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE), 1000);
+        }
+        let top = render_at(&a, 100, 26, 1000);
+        assert!(top.contains("Line 01"), "{top}");
+        assert_eq!(a.scroll(), 0);
     }
 
     #[test]
@@ -2064,7 +2428,7 @@ let x = 1;
         let mut term = Terminal::new(TestBackend::new(80, 3)).unwrap();
         let mut buf = ratatui::buffer::Buffer::default();
         term.draw(|f| {
-            draw_disagreement_chip(f, &a, pal, Rect::new(0, 0, 80, 3), &[d], m);
+            draw_disagreement_chip(f, pal, Rect::new(0, 0, 80, 3), &[d], false, m);
             buf = f.buffer_mut().clone();
         })
         .unwrap();
@@ -2152,5 +2516,108 @@ let x = 1;
             let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
             t.draw(|f| crate::ui::draw(f, &app)).unwrap();
         }
+    }
+
+    #[test]
+    fn stacked_turns_cache_hits_on_scroll_and_invalidates() {
+        let dir = tempfile::tempdir().unwrap();
+        let d1 = AnswerDoc {
+            id: "1".into(),
+            ts_ms: 1000,
+            prompt: "first?".into(),
+            markdown: "one\ntwo\nthree\nfour\nfive".into(),
+            disagreements: Vec::new(),
+        };
+        let d2 = AnswerDoc {
+            id: "2".into(),
+            ts_ms: 2000,
+            prompt: "second?".into(),
+            markdown: "alpha\nbeta\ngamma".into(),
+            disagreements: Vec::new(),
+        };
+        save_answer(dir.path(), "s1", &d1).unwrap();
+        save_answer(dir.path(), "s1", &d2).unwrap();
+
+        let mut app = App::new(Screen::Answering, 3.3, false, false, ColorTier::TrueColor)
+            .with_live(Reducer::new())
+            .with_chat(crate::app::ChatCfg {
+                session: "s1".into(),
+                spool_dir: dir.path().to_path_buf(),
+                relay: Some("t1".into()),
+            });
+        app.on_telemetry_at(
+            &Envelope {
+                ts_ms: 1000,
+                event: Event::AnswerReady {
+                    id: "1".into(),
+                    gist: "g1".into(),
+                    disagreement_count: 0,
+                    top_topic: None,
+                },
+            },
+            1000,
+        );
+        app.on_telemetry_at(
+            &Envelope {
+                ts_ms: 2000,
+                event: Event::AnswerReady {
+                    id: "2".into(),
+                    gist: "g2".into(),
+                    disagreement_count: 0,
+                    top_topic: None,
+                },
+            },
+            2000,
+        );
+        app.screen = Screen::Answering;
+
+        let stats = || TURN_ROW_CACHE.with(|c| (c.borrow().hits, c.borrow().misses));
+        let reset = || TURN_ROW_CACHE.with(|c| c.borrow_mut().reset_stats());
+
+        let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        TURN_ROW_CACHE.with(|c| c.borrow_mut().entries.clear());
+        reset();
+        term.draw(|f| crate::ui::draw(f, &app)).unwrap();
+        assert_eq!(stats(), (0, 2), "first draw should miss for both turns");
+
+        // Scrolling on steady turns must be 100% cache hits.
+        reset();
+        app.on_key(crossterm::event::KeyEvent::from(
+            crossterm::event::KeyCode::PageUp,
+        ));
+        term.draw(|f| crate::ui::draw(f, &app)).unwrap();
+        assert_eq!(stats(), (2, 0), "scroll should hit cache for all turns");
+
+        // Width change clears and misses for both turns.
+        reset();
+        let mut wide = Terminal::new(TestBackend::new(60, 24)).unwrap();
+        wide.draw(|f| crate::ui::draw(f, &app)).unwrap();
+        assert_eq!(stats(), (0, 2), "width change should invalidate cache");
+
+        // Updating answer body invalidates only the changed turn.
+        let d2_updated = AnswerDoc {
+            markdown: "alpha\nbeta\ngamma\ndelta".into(),
+            ..d2
+        };
+        save_answer(dir.path(), "s1", &d2_updated).unwrap();
+        app.on_telemetry_at(
+            &Envelope {
+                ts_ms: 2000,
+                event: Event::AnswerReady {
+                    id: "2".into(),
+                    gist: "g2".into(),
+                    disagreement_count: 0,
+                    top_topic: None,
+                },
+            },
+            2001,
+        );
+        reset();
+        wide.draw(|f| crate::ui::draw(f, &app)).unwrap();
+        assert_eq!(
+            stats(),
+            (1, 1),
+            "changing doc body should miss only that turn"
+        );
     }
 }
