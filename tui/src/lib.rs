@@ -2,6 +2,7 @@
 
 pub mod app;
 pub mod approval;
+pub mod attachments;
 pub mod brain;
 pub mod chat;
 pub mod fx;

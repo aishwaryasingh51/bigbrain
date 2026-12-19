@@ -340,6 +340,8 @@ pub struct App {
     input_focused: bool,
     /// One-line notice for the input box (e.g. a paste was trimmed); cleared by the next key.
     input_note: Option<&'static str>,
+    /// Counter for `[Image #N]` attachment chips.
+    next_image_seq: usize,
     /// `?` help overlay open.
     help_open: bool,
     /// Where things were drawn last frame (see [`UiLayout`]).
@@ -391,6 +393,7 @@ impl App {
             input: InputBuf::new(),
             input_focused: false,
             input_note: None,
+            next_image_seq: 1,
             help_open: false,
             ui: Cell::new(UiLayout::default()),
             last_scroll_ms: None,
@@ -842,6 +845,7 @@ impl App {
             KeyCode::Char('u') if ctrl => self.input.clear(),
             KeyCode::Char('w') if ctrl => self.input.delete_word_back(),
             KeyCode::Char('k') if ctrl => self.input.kill_to_end(),
+            KeyCode::Char('v') if ctrl => self.paste_image(),
             // Option+arrows arrive as Alt+b / Alt+f in many macOS terminals.
             KeyCode::Char('b') if alt && !ctrl => self.input.word_left(),
             KeyCode::Char('f') if alt && !ctrl => self.input.word_right(),
@@ -1090,7 +1094,8 @@ impl App {
         self.input_focused = false;
     }
 
-    /// Bracketed paste: insert with newlines intact; never sends. Ignored unless
+    /// Bracketed paste: dropped existing file paths become attachment chips;
+    /// anything else inserts with newlines intact. Never sends. Ignored unless
     /// the chat box has focus (a paste can never trigger a shortcut).
     pub fn on_paste(&mut self, text: &str) {
         if self.exiting.is_some() || self.quit || self.peek.open || self.help_open {
@@ -1100,15 +1105,83 @@ impl App {
             return;
         }
         self.send_error = None;
+        if let Some(paths) = crate::attachments::parse_dropped_paths(text) {
+            let dir = self.paste_dir();
+            let mut failed_conv = false;
+            let mut trimmed = false;
+            for path in paths {
+                let is_img = crate::attachments::is_image_ext(&path);
+                let final_path = if crate::attachments::needs_png_conversion(&path) {
+                    match crate::attachments::convert_to_png(&path, &dir, self.next_image_seq) {
+                        Ok(png) => png,
+                        Err(_) => {
+                            failed_conv = true;
+                            continue;
+                        }
+                    }
+                } else {
+                    path
+                };
+                let label =
+                    crate::attachments::chip_label(&final_path, is_img, self.next_image_seq);
+                if self.input.insert_chip(&label, final_path, is_img) {
+                    if is_img {
+                        self.next_image_seq += 1;
+                    }
+                } else {
+                    trimmed = true;
+                }
+            }
+            self.input_note = if trimmed {
+                Some("limit reached")
+            } else if failed_conv {
+                Some("image conversion failed")
+            } else {
+                None
+            };
+            return;
+        }
         self.input_note = self
             .input
             .insert_str(text)
             .then_some("pasted text trimmed to the limit");
     }
 
+    fn paste_dir(&self) -> PathBuf {
+        match &self.chat {
+            Some(cfg) => crate::attachments::paste_dir(&cfg.spool_dir, &cfg.session),
+            None => crate::attachments::paste_dir(&crate::telemetry::spool_dir(), "default"),
+        }
+    }
+
+    /// `Ctrl+V`: read a clipboard image, save as PNG, and insert an `[Image #N]` chip.
+    fn paste_image(&mut self) {
+        let dir = self.paste_dir();
+        match crate::attachments::save_clipboard_image(&dir, self.next_image_seq) {
+            Ok(path) => {
+                let label = crate::attachments::chip_label(&path, true, self.next_image_seq);
+                if self.input.insert_chip(&label, path, true) {
+                    self.next_image_seq += 1;
+                    self.send_error = None;
+                } else {
+                    self.input_note = Some("limit reached");
+                }
+            }
+            Err(e) if e.contains("timed out") => {
+                self.input_note = Some("clipboard timed out");
+            }
+            Err(e) if e.contains("not found") => {
+                self.input_note = Some("clipboard tool not found");
+            }
+            Err(_) => {
+                self.input_note = Some("no image on clipboard");
+            }
+        }
+    }
+
     /// Send the input: optimistic echo, move to Thinking, queue it for the relay.
     fn submit(&mut self, now_ms: u64) {
-        let text = self.input.as_str().trim().to_string();
+        let text = self.input.expand_chips().trim().to_string();
         if text.is_empty() {
             return;
         }

@@ -5,6 +5,7 @@ use super::{Limb, Pool};
 use crate::theme::{self, ColorTier};
 use ratatui::layout::Rect;
 use ratatui::style::Color;
+use unicode_width::UnicodeWidthChar;
 
 use super::geometry::{BRAILLE_BIT, h2, sstep};
 
@@ -457,6 +458,40 @@ fn format_tip_label(limb: &Limb, ascii: bool) -> String {
     }
 }
 
+fn truncate_to_width(s: &str, max_w: usize, ellipsis: &str) -> String {
+    let total_w: usize = s.chars().map(|c| c.width().unwrap_or(0)).sum();
+    if total_w <= max_w {
+        return s.to_string();
+    }
+    let ell_w: usize = ellipsis.chars().map(|c| c.width().unwrap_or(0)).sum();
+    if max_w <= ell_w {
+        let mut out = String::new();
+        let mut w = 0usize;
+        for ch in s.chars() {
+            let cw = ch.width().unwrap_or(0);
+            if w + cw > max_w {
+                break;
+            }
+            out.push(ch);
+            w += cw;
+        }
+        return out;
+    }
+    let budget = max_w - ell_w;
+    let mut out = String::new();
+    let mut w = 0usize;
+    for ch in s.chars() {
+        let cw = ch.width().unwrap_or(0);
+        if w + cw > budget {
+            break;
+        }
+        out.push(ch);
+        w += cw;
+    }
+    out.push_str(ellipsis);
+    out
+}
+
 /// Render up to 5 nerve axons fanning below the brainstem and collect tip/badge overlays.
 pub(crate) fn render_axons(
     canvas: &mut StageCanvas,
@@ -480,10 +515,11 @@ pub(crate) fn render_axons(
 
     // Full Bezier axons when there is enough vertical room below the brainstem.
     if avail_below >= 4 && !ascii {
-        let reserve_bottom = 2_u16; // tip row + label row
+        let stagger = shown >= 4 && avail_below >= 5;
+        let reserve_bottom = if stagger { 3_u16 } else { 2_u16 }; // tip row + label row(s)
         let max_axon_h = avail_below.saturating_sub(reserve_bottom).clamp(2, 8);
         let tip_y = stem_y + f32::from(max_axon_h);
-        let tip_yu = (tip_y.floor() as u16).min(h.saturating_sub(2));
+        let tip_yu = (tip_y.floor() as u16).min(h.saturating_sub(if stagger { 3 } else { 2 }));
         let label_yu = (tip_yu + 1).min(h.saturating_sub(1));
 
         let margin = if w >= 48 {
@@ -495,10 +531,14 @@ pub(crate) fn render_axons(
         };
         let max_span = (f32::from(w) * 0.5 - margin).clamp(0.0, 44.0);
         let fracs = fan_positions(shown);
+        let tip_xs: Vec<f32> = fracs
+            .iter()
+            .take(shown)
+            .map(|&frac| (stem_x + frac * max_span).clamp(2.0, f32::from(w.saturating_sub(3))))
+            .collect();
 
-        for (i, (limb, &frac)) in limbs.iter().take(shown).zip(fracs.iter()).enumerate() {
+        for (i, (limb, &tip_x)) in limbs.iter().take(shown).zip(tip_xs.iter()).enumerate() {
             let col = pool_color(limb.pool);
-            let tip_x = (stem_x + frac * max_span).clamp(2.0, f32::from(w.saturating_sub(3)));
             let dx = tip_x - stem_x;
             let dy = tip_y - stem_y;
 
@@ -613,7 +653,26 @@ pub(crate) fn render_axons(
 
             if label_alpha > 0.05 {
                 let tip_xu = (tip_x.round() as u16).min(w.saturating_sub(1));
-                let label = format_tip_label(limb, false);
+                let ly = if stagger && i % 2 == 1 {
+                    (tip_yu + 2).min(h.saturating_sub(1))
+                } else {
+                    label_yu
+                };
+                let raw_label = format_tip_label(limb, false);
+                let label = if shown >= 4 {
+                    let mut min_gap = f32::from(w);
+                    for (j, &ox) in tip_xs.iter().enumerate() {
+                        if j != i && (!stagger || j % 2 == i % 2) {
+                            min_gap = min_gap.min((ox - tip_x).abs());
+                        }
+                    }
+                    let slot_w = (min_gap.floor() as usize)
+                        .saturating_sub(1)
+                        .clamp(4, usize::from(w));
+                    truncate_to_width(&raw_label, slot_w, "…")
+                } else {
+                    raw_label
+                };
                 let base_lab_col = if limb.featured {
                     col
                 } else {
@@ -622,7 +681,7 @@ pub(crate) fn render_axons(
                 let lab_col = theme::lerp(theme::BG, base_lab_col, label_alpha.clamp(0.0, 1.0));
                 overlays.push(TextOverlay {
                     x: tip_xu,
-                    y: label_yu,
+                    y: ly,
                     text: label,
                     color: lab_col,
                     bold: false,
@@ -704,4 +763,49 @@ pub(crate) fn render_axons(
     }
 
     overlays
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_limb(model: &str, job: &str, featured: bool) -> Limb {
+        Limb {
+            pool: Pool::Gemini,
+            model: model.to_string(),
+            job: job.to_string(),
+            progress: 1.0,
+            elapsed_secs: 1.2,
+            featured,
+            done: false,
+        }
+    }
+
+    #[test]
+    fn truncate_to_width_respects_budget() {
+        assert_eq!(truncate_to_width("hello", 10, "…"), "hello");
+        assert_eq!(truncate_to_width("hello world", 6, "…"), "hello…");
+        assert_eq!(truncate_to_width("abcdef", 1, "…"), "a");
+    }
+
+    #[test]
+    fn five_limbs_stagger_and_truncate_labels() {
+        let area = Rect::new(0, 0, 80, 12);
+        let mut canvas = StageCanvas::new(area, ColorTier::TrueColor);
+        let limbs = vec![
+            mk_limb("flash-lite", "inspecting alpha", true),
+            mk_limb("hydrogen", "editing beta", true),
+            mk_limb("sonnet", "reviewing gamma", true),
+            mk_limb("opus", "checking delta", true),
+            mk_limb("helium", "testing epsilon", true),
+        ];
+        let overlays = render_axons(&mut canvas, &limbs, 40.0, 2.0, 1.0, false);
+        let labels: Vec<&TextOverlay> = overlays
+            .iter()
+            .filter(|ov| ov.centred && ov.text.len() > 2)
+            .collect();
+        assert_eq!(labels.len(), 5);
+        let distinct_ys: std::collections::HashSet<u16> = labels.iter().map(|ov| ov.y).collect();
+        assert_eq!(distinct_ys.len(), 2, "expected alternating label rows");
+    }
 }

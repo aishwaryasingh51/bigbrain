@@ -268,7 +268,7 @@ fn head_fx(
 /// [`wings`] plus headline crossfades. `l1` keeps its `"{dot} text"` form;
 /// `cols` are the raw (untiered) final colours of each half's first line.
 /// [`wings`] plus headline crossfades using the default `●`/`o` glyph for both halves.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, dead_code)]
 pub(crate) fn wings_fx(
     app: &App,
     pal: Pal,
@@ -889,6 +889,7 @@ pub(crate) fn ultra_honest_banner(f: &mut Frame, app: &App, pal: Pal, stage: Rec
 
 /// Style for Neon's wing text: the stand-in amber-slate tint while a Claude
 /// stand-in covers (`fade` blends it toward the background for line 2), else `normal`.
+#[allow(dead_code)]
 pub(crate) fn neon_style(app: &App, pal: Pal, normal: Style, fade: f32) -> Style {
     if app.stand_in() {
         let st = Style::new().fg(pal.mix(theme::AMBER_SLATE, theme::BG, fade));

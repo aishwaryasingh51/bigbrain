@@ -2,7 +2,9 @@
 //! style word and line editing, wrapped multi-line layout, and a history of
 //! sent messages. Pure data, no drawing, so every edit is unit-tested.
 
+use crate::attachments::{ChipSpan, format_path};
 use std::cell::Cell;
+use std::path::PathBuf;
 use unicode_width::UnicodeWidthChar;
 
 /// Longest message accepted (chars).
@@ -34,6 +36,8 @@ pub struct InputBuf {
     draft_kept: bool,
     /// First visible display row (kept by the renderer so the box scrolls smoothly).
     view_top: Cell<usize>,
+    /// Real attachment chips in `text`, sorted and non-overlapping.
+    chips: Vec<ChipSpan>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -79,6 +83,90 @@ impl InputBuf {
     pub fn set_view_top(&self, v: usize) {
         self.view_top.set(v);
     }
+    pub fn chips(&self) -> &[ChipSpan] {
+        &self.chips
+    }
+
+    fn chip_index_strictly_inside(&self, idx: usize) -> Option<usize> {
+        self.chips.iter().position(|c| c.start < idx && idx < c.end)
+    }
+
+    fn chip_ending_at(&self, idx: usize) -> Option<usize> {
+        self.chips.iter().position(|c| c.end == idx)
+    }
+
+    fn chip_starting_at(&self, idx: usize) -> Option<usize> {
+        self.chips.iter().position(|c| c.start == idx)
+    }
+
+    fn shift_chips_from(&mut self, at: usize, delta: isize) {
+        for c in &mut self.chips {
+            if c.start >= at {
+                c.start = (c.start as isize + delta).max(0) as usize;
+                c.end = (c.end as isize + delta).max(0) as usize;
+            }
+        }
+    }
+
+    /// Insert a real attachment chip at the cursor (adding a trailing space if
+    /// needed so adjacent chips stay separated). Returns false if at the cap.
+    pub fn insert_chip(&mut self, label: &str, path: PathBuf, is_image: bool) -> bool {
+        if let Some(ci) = self.chip_index_strictly_inside(self.cursor) {
+            self.cursor = self.chips[ci].end;
+        }
+        let label_len = label.chars().count();
+        if self.len() + label_len > MAX_CHARS {
+            return false;
+        }
+        let start = self.cursor;
+        let at = self.byte_at(start);
+        self.text.insert_str(at, label);
+        self.cursor += label_len;
+        self.shift_chips_from(start, label_len as isize);
+        let span = ChipSpan {
+            start,
+            end: start + label_len,
+            path,
+            is_image,
+        };
+        let pos = self
+            .chips
+            .binary_search_by_key(&start, |c| c.start)
+            .unwrap_or_else(|e| e);
+        self.chips.insert(pos, span);
+        // Add a separating space if there is room.
+        if self.len() < MAX_CHARS {
+            let sp_at = self.byte_at(self.cursor);
+            self.text.insert(sp_at, ' ');
+            self.shift_chips_from(self.cursor, 1);
+            self.cursor += 1;
+        }
+        self.edited();
+        true
+    }
+
+    /// Return the input text with real chips expanded to their formatted paths.
+    /// Hand-typed text like `[Image #1]` has no `ChipSpan` and stays untouched.
+    pub fn expand_chips(&self) -> String {
+        if self.chips.is_empty() {
+            return self.text.clone();
+        }
+        let mut out = String::with_capacity(self.text.len());
+        let mut pos = 0;
+        for chip in &self.chips {
+            let a = chip.start.min(self.len());
+            let b = chip.end.min(self.len());
+            if a > pos {
+                out.push_str(&self.text[self.byte_at(pos)..self.byte_at(a)]);
+            }
+            out.push_str(&format_path(&chip.path));
+            pos = b;
+        }
+        if pos < self.len() {
+            out.push_str(&self.text[self.byte_at(pos)..]);
+        }
+        out
+    }
 
     fn chars(&self) -> Vec<char> {
         self.text.chars().collect()
@@ -99,11 +187,13 @@ impl InputBuf {
     pub fn set(&mut self, s: &str) {
         self.text = s.chars().take(MAX_CHARS).collect();
         self.cursor = self.len();
+        self.chips.clear();
     }
 
     pub fn clear(&mut self) {
         self.text.clear();
         self.cursor = 0;
+        self.chips.clear();
         self.draft_kept = false;
         self.edited();
     }
@@ -113,8 +203,12 @@ impl InputBuf {
         if self.len() >= MAX_CHARS {
             return false;
         }
+        if let Some(ci) = self.chip_index_strictly_inside(self.cursor) {
+            self.cursor = self.chips[ci].end;
+        }
         let at = self.byte_at(self.cursor);
         self.text.insert(at, c);
+        self.shift_chips_from(self.cursor, 1);
         self.cursor += 1;
         self.edited();
         true
@@ -144,8 +238,12 @@ impl InputBuf {
         let trimmed = clean.len() > room;
         let ins: String = clean.into_iter().take(room).collect();
         let n = ins.chars().count();
+        if let Some(ci) = self.chip_index_strictly_inside(self.cursor) {
+            self.cursor = self.chips[ci].end;
+        }
         let at = self.byte_at(self.cursor);
         self.text.insert_str(at, &ins);
+        self.shift_chips_from(self.cursor, n as isize);
         self.cursor += n;
         if n > 0 {
             self.edited();
@@ -157,9 +255,18 @@ impl InputBuf {
         if self.cursor == 0 {
             return;
         }
+        if let Some(ci) = self
+            .chip_index_strictly_inside(self.cursor)
+            .or_else(|| self.chip_ending_at(self.cursor))
+        {
+            let (a, b) = (self.chips[ci].start, self.chips[ci].end);
+            self.remove_range(a, b);
+            return;
+        }
         self.cursor -= 1;
         let at = self.byte_at(self.cursor);
         self.text.remove(at);
+        self.shift_chips_from(self.cursor + 1, -1);
         self.edited();
     }
 
@@ -167,15 +274,38 @@ impl InputBuf {
         if self.cursor >= self.len() {
             return;
         }
+        if let Some(ci) = self
+            .chip_index_strictly_inside(self.cursor)
+            .or_else(|| self.chip_starting_at(self.cursor))
+        {
+            let (a, b) = (self.chips[ci].start, self.chips[ci].end);
+            self.remove_range(a, b);
+            return;
+        }
         let at = self.byte_at(self.cursor);
         self.text.remove(at);
+        self.shift_chips_from(self.cursor + 1, -1);
         self.edited();
     }
 
     pub fn left(&mut self) {
+        if let Some(ci) = self
+            .chip_index_strictly_inside(self.cursor)
+            .or_else(|| self.chip_ending_at(self.cursor))
+        {
+            self.cursor = self.chips[ci].start;
+            return;
+        }
         self.cursor = self.cursor.saturating_sub(1);
     }
     pub fn right(&mut self) {
+        if let Some(ci) = self
+            .chip_index_strictly_inside(self.cursor)
+            .or_else(|| self.chip_starting_at(self.cursor))
+        {
+            self.cursor = self.chips[ci].end;
+            return;
+        }
         self.cursor = (self.cursor + 1).min(self.len());
     }
 
@@ -191,6 +321,9 @@ impl InputBuf {
             while i > 0 && class(cs[i - 1]) == k {
                 i -= 1;
             }
+        }
+        if let Some(ci) = self.chip_index_strictly_inside(i) {
+            i = self.chips[ci].start;
         }
         i
     }
@@ -208,6 +341,9 @@ impl InputBuf {
                 i += 1;
             }
         }
+        if let Some(ci) = self.chip_index_strictly_inside(i) {
+            i = self.chips[ci].end;
+        }
         i
     }
 
@@ -222,9 +358,20 @@ impl InputBuf {
         if a >= b {
             return;
         }
-        let (ba, bb) = (self.byte_at(a), self.byte_at(b));
+        let mut lo = a;
+        let mut hi = b;
+        for c in &self.chips {
+            if c.start < hi && c.end > lo {
+                lo = lo.min(c.start);
+                hi = hi.max(c.end);
+            }
+        }
+        let removed = hi - lo;
+        let (ba, bb) = (self.byte_at(lo), self.byte_at(hi));
         self.text.replace_range(ba..bb, "");
-        self.cursor = a;
+        self.chips.retain(|c| !(c.start < hi && c.end > lo));
+        self.shift_chips_from(hi, -(removed as isize));
+        self.cursor = lo;
         self.edited();
     }
 
@@ -349,14 +496,26 @@ impl InputBuf {
         let r = rows[row.min(rows.len() - 1)];
         let cs = self.chars();
         let mut acc = 0;
-        for (i, c) in cs.iter().enumerate().take(r.end).skip(r.start) {
-            let w = c.width().unwrap_or(0);
-            if col < acc + w.max(1) {
-                return i;
+        let idx = (|| {
+            for (i, c) in cs.iter().enumerate().take(r.end).skip(r.start) {
+                let w = c.width().unwrap_or(0);
+                if col < acc + w.max(1) {
+                    return i;
+                }
+                acc += w;
             }
-            acc += w;
+            r.end
+        })();
+        if let Some(ci) = self.chip_index_strictly_inside(idx) {
+            let c = &self.chips[ci];
+            if idx - c.start <= c.end - idx {
+                c.start
+            } else {
+                c.end
+            }
+        } else {
+            idx
         }
-        r.end
     }
 
     pub fn set_cursor(&mut self, idx: usize) {
@@ -628,5 +787,95 @@ mod tests {
             b.move_up(w);
             b.move_down(w);
         }
+    }
+
+    #[test]
+    fn chips_expand_while_hand_typed_stays_literal() {
+        let mut b = InputBuf::new();
+        b.insert_str("see ");
+        assert!(b.insert_chip("[Image #1]", PathBuf::from("/tmp/my shot.png"), true));
+        b.insert_str("and [Image #1]");
+        assert_eq!(b.as_str(), "see [Image #1] and [Image #1]");
+        assert_eq!(b.expand_chips(), "see \"/tmp/my shot.png\" and [Image #1]");
+    }
+
+    #[test]
+    fn deleting_and_moving_around_chips() {
+        let mut b = InputBuf::new();
+        b.insert_str("hi ");
+        assert!(b.insert_chip("[Image #1]", PathBuf::from("/tmp/a.png"), true));
+        // Cursor sits right after the trailing space.
+        b.backspace();
+        assert_eq!(b.as_str(), "hi [Image #1]");
+        // One backspace deletes the whole chip.
+        b.backspace();
+        assert_eq!(b.as_str(), "hi ");
+        assert!(b.chips().is_empty());
+
+        assert!(b.insert_chip("[Image #2]", PathBuf::from("/tmp/b.png"), true));
+        b.home();
+        assert_eq!(b.cursor(), 0);
+        // Step onto chip start (index 3), then right jumps over the whole chip.
+        for _ in 0..3 {
+            b.right();
+        }
+        assert_eq!(b.cursor(), 3);
+        b.right();
+        assert_eq!(b.cursor(), 13);
+        b.left();
+        assert_eq!(b.cursor(), 3);
+        // Delete at chip start removes the whole chip.
+        b.delete();
+        assert_eq!(b.as_str(), "hi  ");
+        assert!(b.chips().is_empty());
+    }
+
+    #[test]
+    fn word_movement_and_delete_word_back_respect_chips() {
+        let mut b = InputBuf::new();
+        b.insert_str("hi ");
+        assert!(b.insert_chip("[Image #1]", PathBuf::from("/tmp/a.png"), true));
+        // word_left from right after the trailing space jumps over the whole chip.
+        b.word_left();
+        assert_eq!(b.cursor(), 3);
+        // word_right jumps over the whole chip to its end.
+        b.word_right();
+        assert_eq!(b.cursor(), 13);
+        // delete_word_back from right after the trailing space removes the whole chip.
+        b.right();
+        b.delete_word_back();
+        assert_eq!(b.as_str(), "hi ");
+        assert!(b.chips().is_empty());
+    }
+
+    #[test]
+    fn kill_to_end_removes_whole_chip_if_overlapping() {
+        let mut b = InputBuf::new();
+        b.insert_str("a ");
+        assert!(b.insert_chip("[Image #1]", PathBuf::from("/tmp/a.png"), true));
+        b.insert_str("b\nc");
+        // Cursor strictly inside chip (forced via set_cursor) expands to remove the whole chip.
+        b.set_cursor(5);
+        b.kill_to_end();
+        assert_eq!(b.as_str(), "a \nc");
+        assert!(b.chips().is_empty());
+    }
+
+    #[test]
+    fn multibyte_utf8_around_chips_and_index_at_snaps_outside() {
+        let mut b = InputBuf::new();
+        b.insert_str("🚀日本語 ");
+        assert!(b.insert_chip("[Image #1]", PathBuf::from("/tmp/café.png"), true));
+        b.insert_str("終わり🎉");
+        assert_eq!(b.as_str(), "🚀日本語 [Image #1] 終わり🎉");
+        assert_eq!(b.expand_chips(), "🚀日本語 /tmp/café.png 終わり🎉");
+        // Clicking inside the chip snaps to either chip.start (5) or chip.end (15).
+        let idx = b.index_at(80, 0, 14);
+        assert!(idx == 5 || idx == 15, "got {idx}");
+        // Deleting the chip leaves surrounding multi-byte text intact.
+        b.set_cursor(15);
+        b.backspace();
+        assert_eq!(b.as_str(), "🚀日本語  終わり🎉");
+        assert!(b.chips().is_empty());
     }
 }

@@ -368,6 +368,10 @@ fn main() -> io::Result<()> {
 
     let mut feed = None;
     if let Some(session) = &cli.watch {
+        bigbrain_tui::attachments::prune_stale_pastes(
+            &telemetry::spool_dir(),
+            bigbrain_tui::attachments::STALE_PASTE_AGE,
+        );
         let transcript = if cli.no_claude_transcript {
             None
         } else if let Some(path) = cli.claude_transcript.clone() {
@@ -436,6 +440,11 @@ fn main() -> io::Result<()> {
     let res = event_loop(&mut term, &mut app, feed_rx, sound);
     restore_terminal();
     res?;
+    if app.exit_mode == ExitMode::Teardown
+        && let Some(cfg) = &app.chat
+    {
+        bigbrain_tui::attachments::remove_session_pastes(&cfg.spool_dir, &cfg.session);
+    }
     if app.exit_mode == ExitMode::Detach && watching {
         println!("detached \u{2014} run bigbrain tui to reattach");
     }

@@ -304,6 +304,7 @@ mod tests {
         ];
         for tier in tiers {
             let mut st = sample_state(BrainMode::Hero);
+            st.spark = None;
             st.show_wordmark = true;
             st.caps = RenderCaps {
                 color: tier,
