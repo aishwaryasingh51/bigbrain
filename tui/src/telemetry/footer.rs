@@ -71,6 +71,29 @@ pub fn strip_footer(s: &str) -> &str {
 /// wrapper tags (opening and closing, closing with or without an id) dropped,
 /// keeping the inner text.
 pub fn clean_prompt(s: &str) -> String {
+    split_hc(&clean_prompt_keep_hc(s)).1
+}
+
+/// Leading `<hc from="X">` and trailing `</hc>` taken off a cleaned prompt:
+/// the sender (if any) and the body. Only wrappers at the very start or end
+/// are removed; an `<hc from=` the user typed mid-message stays.
+pub fn split_hc(s: &str) -> (Option<String>, String) {
+    let t = s.trim();
+    let mut from = None;
+    let mut body = t;
+    if let Some(rest) = t.strip_prefix("<hc from=")
+        && let Some(end) = rest.find('>')
+    {
+        let id = rest[..end].trim().trim_matches(['"', '\'']);
+        from = Some(id.to_string());
+        body = rest[end + 1..].trim();
+        body = body.strip_suffix("</hc>").unwrap_or(body).trim();
+    }
+    (from, body.to_string())
+}
+
+/// [`clean_prompt`] without the `<hc>` unwrap, for callers that need the sender.
+pub fn clean_prompt_keep_hc(s: &str) -> String {
     let s = strip_footer(s);
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
@@ -132,5 +155,26 @@ mod tests {
             "hi"
         );
         assert_eq!(clean_prompt("a < b"), "a < b");
+    }
+
+    #[test]
+    fn clean_prompt_hides_hc_wrapper() {
+        let raw = format!(
+            "<pasted_content id=\"23f3\">\n<hc from=\"t7z\">and fix it\n\n{}\n</hc>\n</pasted_content id=\"23f3\">",
+            with_footer("", "bb-t8y").trim_start()
+        );
+        assert_eq!(clean_prompt(&raw), "and fix it");
+        assert_eq!(clean_prompt("<hc from=\"t7z\">hello</hc>"), "hello");
+        assert_eq!(clean_prompt("  \n<hc from=\"t7z\">hello"), "hello");
+        assert_eq!(
+            clean_prompt("<pasted_content id=\"a\"><hc from=\"x\">hi</hc></pasted_content>"),
+            "hi"
+        );
+        let mid = "use <hc from=\"x\"> to send";
+        assert_eq!(clean_prompt(mid), mid);
+        assert_eq!(
+            split_hc(&clean_prompt_keep_hc("<hc from=\"t7z\">yo</hc>")),
+            (Some("t7z".to_string()), "yo".to_string())
+        );
     }
 }

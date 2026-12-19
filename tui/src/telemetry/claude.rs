@@ -330,42 +330,24 @@ fn is_harness_text(text: &str) -> bool {
 
 fn prompt_events(prompt: &str, partner: Option<&str>) -> Vec<Event> {
     // The TUI's own footer must never echo into the UI.
-    let cleaned = super::footer::clean_prompt(prompt);
-    let prompt = cleaned.as_str();
+    let (from, body) = super::footer::split_hc(&super::footer::clean_prompt_keep_hc(prompt));
+    let prompt = body.as_str();
     if is_harness_text(prompt) {
         return vec![];
     }
     let mut out = vec![Event::Working { half: Half::Opus }];
-    let trimmed = prompt.trim_start();
-    let from = trimmed.strip_prefix("<hc from=").and_then(|rest| {
-        let rest = rest.trim_start_matches(['"', '\'']);
-        let end = rest.find(['"', '\'', ' ', '>'])?;
-        Some(&rest[..end])
-    });
+    let from = from.as_deref();
     match (from, partner) {
         (Some(f), Some(p)) if !p.is_empty() && f == p => out.push(Event::PartnerMsg {
             from: Half::Neon,
             to: Half::Opus,
-            gist: sanitize_summary(&strip_hc_tag(trimmed), PARTNER_GIST_LEN),
+            gist: sanitize_summary(prompt, PARTNER_GIST_LEN),
         }),
         _ => out.push(Event::UserPrompt {
             gist: sanitize_summary(prompt, GIST_LEN),
         }),
     }
     out
-}
-
-/// Drop the leading `<hc ...>` tag and trailing `</hc>` so the gist shows the message.
-fn strip_hc_tag(s: &str) -> String {
-    let body = match s.find('>') {
-        Some(i) => &s[i + 1..],
-        None => s,
-    };
-    let body = body.trim();
-    body.strip_suffix("</hc>")
-        .unwrap_or(body)
-        .trim()
-        .to_string()
 }
 
 /// Id of the discovered partner (Neon) terminal, via the Herdr pair discovery.
