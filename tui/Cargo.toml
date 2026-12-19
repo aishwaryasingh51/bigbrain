@@ -1,6 +1,6 @@
 [package]
 name = "bigbrain-tui"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2024"
 description = "Big Brain terminal UI: one chat box, two AI halves, one living brain"
 publish = false

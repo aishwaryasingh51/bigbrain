@@ -2,6 +2,13 @@
 
 All notable changes to Big Brain. Versions follow semantic versioning.
 
+## [0.3.2] - 2026-12-19
+
+### Fixed
+- You can scroll up again from a turn that has no answer yet. The mouse wheel and PgUp now step to the earlier turn, and a dim hint shows "PgUp or scroll for earlier" (or "PgDn for later").
+- Keeping the mouse wheel going at the top or bottom of a turn now moves to the next turn instead of stalling.
+- Answers attach to the question they belong to (or the oldest unanswered one), so an earlier question is no longer left showing "No answer yet".
+
 ## [0.3.1] - 2026-12-19
 
 ### Fixed
