@@ -24,7 +24,6 @@ struct GlowKey {
     bw: u16,
     bh: u16,
     stand_in: bool,
-    q_breath: u8,
     q_la: u8,
     q_ra: u8,
     q_tension: u8,
@@ -1171,12 +1170,10 @@ pub(crate) fn render_brain(state: &BrainState, area: Rect, buf: &mut Buffer) {
         let mut guard = cell.borrow_mut();
         let tier = state.caps.color;
         let canvas = if tier == ColorTier::TrueColor {
-            let breath_l = breath(state.t, 0.0);
             let la = state.left_activity.clamp(0.0, 1.0);
             let ra = state.right_activity.clamp(0.0, 1.0);
             let tension = state.tension.clamp(0.0, 1.0);
             let q_morph = (morph_f * 12.0).round() as u8;
-            let q_breath = (breath_l * 12.0).round() as u8;
             let q_la = (la * 20.0).round() as u8;
             let q_ra = (ra * 20.0).round() as u8;
             let q_tension = (tension * 10.0).round() as u8;
@@ -1189,7 +1186,6 @@ pub(crate) fn render_brain(state: &BrainState, area: Rect, buf: &mut Buffer) {
                 bw: actual_w,
                 bh: actual_h,
                 stand_in: state.stand_in,
-                q_breath,
                 q_la,
                 q_ra,
                 q_tension,
@@ -1215,7 +1211,7 @@ pub(crate) fn render_brain(state: &BrainState, area: Rect, buf: &mut Buffer) {
                             actual_w,
                             actual_h,
                             right_core,
-                            f32::from(q_breath) / 12.0,
+                            0.5,
                             f32::from(q_la) / 20.0,
                             f32::from(q_ra) / 20.0,
                             f32::from(q_tension) / 10.0,
@@ -1420,6 +1416,50 @@ mod tests {
                 canvas.bm[(h - 1) * w + c],
                 0,
                 "bottom border row must stay clear"
+            );
+        }
+    }
+
+    #[test]
+    fn stage_edge_bg_stays_steady_across_breathing() {
+        let area = Rect::new(0, 0, 120, 32);
+        let mut buf_a = Buffer::empty(area);
+        let mut buf_b = Buffer::empty(area);
+        let state_a = BrainState {
+            mode: BrainMode::Hero,
+            t: 1.0,
+            left_activity: 0.4,
+            right_activity: 0.4,
+            ..base_state()
+        };
+        let state_b = BrainState {
+            t: 2.5,
+            ..state_a.clone()
+        };
+        render_brain(&state_a, area, &mut buf_a);
+        render_brain(&state_b, area, &mut buf_b);
+        for x in 0..area.width {
+            assert_eq!(
+                buf_a[(x, 0)].bg,
+                buf_b[(x, 0)].bg,
+                "top stage edge bg stepped at x={x}"
+            );
+            assert_eq!(
+                buf_a[(x, area.height - 1)].bg,
+                buf_b[(x, area.height - 1)].bg,
+                "bottom stage edge bg stepped at x={x}"
+            );
+        }
+        for y in 0..area.height {
+            assert_eq!(
+                buf_a[(0, y)].bg,
+                buf_b[(0, y)].bg,
+                "left stage edge bg stepped at y={y}"
+            );
+            assert_eq!(
+                buf_a[(area.width - 1, y)].bg,
+                buf_b[(area.width - 1, y)].bg,
+                "right stage edge bg stepped at y={y}"
             );
         }
     }
