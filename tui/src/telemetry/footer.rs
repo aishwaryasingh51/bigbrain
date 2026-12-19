@@ -92,6 +92,38 @@ pub fn split_hc(s: &str) -> (Option<String>, String) {
     (from, body.to_string())
 }
 
+/// Harness-injected notes that appear as user-role text but were never typed.
+const HARNESS_PREFIXES: [&str; 22] = [
+    "[Image:",
+    "[Image #",
+    "<system-reminder",
+    "<command-",
+    "<local-command",
+    "<task-notification",
+    "<agent-message",
+    "<teammate-message",
+    "<user-prompt-submit-hook",
+    "<session-start-hook",
+    "<hook",
+    "<bash-input",
+    "<bash-stdout",
+    "<bash-stderr",
+    "<tool_result",
+    "<function_results",
+    "Caveat:",
+    "[Request interrupted",
+    "[SYSTEM NOTIFICATION",
+    "[Subagent",
+    "[Tool result",
+    "[System",
+];
+
+/// True for text that is empty or a harness/system note, not a typed prompt.
+pub fn is_harness_text(text: &str) -> bool {
+    let t = text.trim_start();
+    t.trim().is_empty() || HARNESS_PREFIXES.iter().any(|p| t.starts_with(p))
+}
+
 /// [`clean_prompt`] without the `<hc>` unwrap, for callers that need the sender.
 pub fn clean_prompt_keep_hc(s: &str) -> String {
     let s = strip_footer(s);

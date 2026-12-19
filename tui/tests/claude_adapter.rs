@@ -51,11 +51,11 @@ fn partner_prompt_needs_matching_id() {
         gist.contains("review the plan") && !gist.contains("sk-abc"),
         "{gist}"
     );
-    // Wrong id and unset id both fall back to a plain user prompt.
+    // Wrong id and unset id: a relayed message is never the user's prompt.
     for p in [Some("someone-else"), None, Some("")] {
         let ev = hook("partner_prompt.json", d.path(), p);
         assert!(
-            ev.iter().any(|e| matches!(e, Event::UserPrompt { .. })),
+            !ev.iter().any(|e| matches!(e, Event::UserPrompt { .. })),
             "{p:?}"
         );
         assert!(
@@ -373,10 +373,11 @@ fn partner_tag_quoted_and_unquoted_need_discovered_id() {
             }],
             "{tag}"
         );
-        assert!(matches!(
-            prompts(&[&l], Some("tOTHER"))[0],
-            Event::UserPrompt { .. }
-        ));
+        assert!(
+            !prompts(&[&l], Some("tOTHER"))
+                .iter()
+                .any(|e| matches!(e, Event::UserPrompt { .. }))
+        );
     }
 }
 

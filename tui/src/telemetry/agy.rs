@@ -251,7 +251,8 @@ impl AgyParser {
         self.clear_pending_now();
         let content = val.get("content").and_then(Value::as_str).unwrap_or("");
         let body = strip_user_request(content);
-        if body.is_empty() {
+        let has_footer = content.contains(super::footer::SENTINEL_PREFIX);
+        if body.is_empty() || (!has_footer && super::footer::is_harness_text(body)) {
             return;
         }
 
@@ -2233,6 +2234,27 @@ mod tests {
             evs.iter()
                 .any(|e| matches!(e.event, Event::UserPrompt { .. }))
         );
+    }
+
+    #[test]
+    fn harness_wrappers_are_not_user_prompts_in_agy() {
+        let mut p = AgyParser::new(Some("t1a".into()));
+        for c in [
+            "<agent-message from=\"a94\">[Subagent hand-back] report</agent-message>",
+            "<system-reminder>note</system-reminder>",
+            "[SYSTEM NOTIFICATION] done",
+            "<task-notification>x</task-notification>",
+        ] {
+            let line =
+                serde_json::json!({"source":"USER_EXPLICIT","type":"USER_INPUT","content":c})
+                    .to_string();
+            let evs = p.parse_line(&line, 50);
+            assert!(
+                evs.iter()
+                    .all(|e| !matches!(e.event, Event::UserPrompt { .. })),
+                "{c}"
+            );
+        }
     }
 
     #[test]
