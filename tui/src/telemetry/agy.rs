@@ -465,7 +465,8 @@ impl AgyParser {
             let is_gemini = lower.contains("gemini")
                 || lower.contains("neon")
                 || lower.contains("hydrogen")
-                || lower.contains("carbon");
+                || lower.contains("carbon")
+                || lower.contains("helium");
 
             if is_stand_in && self.stand_in != Some(true) {
                 self.stand_in = Some(true);
@@ -4094,5 +4095,42 @@ mod tests {
         // At 15s (RESCAN_INTERVAL)
         assert!(should_rescan_brain(false, Duration::from_secs(15)));
         assert!(should_rescan_brain(true, Duration::from_secs(15)));
+    }
+
+    #[test]
+    fn helium_model_clears_stand_in() {
+        let mut parser = AgyParser::new(None);
+        let en = parser.parse_line(
+            r#"{"source":"MODEL","type":"PLANNER_RESPONSE","model":"claude-sonnet-4-5","content":"hi"}"#,
+            100,
+        );
+        assert!(
+            en.iter()
+                .any(|e| matches!(e.event, Event::StandIn { active: true, .. }))
+        );
+        let cleared = parser.parse_line(
+            r#"{"source":"MODEL","type":"PLANNER_RESPONSE","model":"helium","content":"back"}"#,
+            200,
+        );
+        assert!(
+            cleared
+                .iter()
+                .any(|e| matches!(e.event, Event::StandIn { active: false, .. }))
+        );
+
+        let mut parser2 = AgyParser::new(None);
+        let _ = parser2.parse_line(
+            r#"{"source":"MODEL","type":"PLANNER_RESPONSE","model":"claude-opus","content":"hi"}"#,
+            100,
+        );
+        let cleared2 = parser2.parse_line(
+            r#"{"source":"MODEL","type":"PLANNER_RESPONSE","model":"Helium-Pro","content":"back"}"#,
+            200,
+        );
+        assert!(
+            cleared2
+                .iter()
+                .any(|e| matches!(e.event, Event::StandIn { active: false, .. }))
+        );
     }
 }

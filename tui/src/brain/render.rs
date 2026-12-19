@@ -45,6 +45,20 @@ thread_local! {
     static SCRATCH_CANVAS: RefCell<Option<StageCanvas>> = const { RefCell::new(None) };
     static GLOW_CACHE: RefCell<Option<(GlowKey, Vec<Color>)>> = const { RefCell::new(None) };
     static GLOW_SCRATCH: RefCell<Vec<[f32; 3]>> = const { RefCell::new(Vec::new()) };
+    static SHRUNK_MESH_CACHE: RefCell<Option<(u16, u16, bool, BrainMesh)>> = const { RefCell::new(None) };
+}
+
+fn with_cached_shrunk_mesh<R>(w: u16, h: u16, compact: bool, f: impl FnOnce(&BrainMesh) -> R) -> R {
+    SHRUNK_MESH_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        let hit = cache
+            .as_ref()
+            .is_some_and(|(cw, ch, cc, _)| *cw == w && *ch == h && *cc == compact);
+        if !hit {
+            *cache = Some((w, h, compact, build_brain(w, h, compact)));
+        }
+        f(&cache.as_ref().expect("just populated").3)
+    })
 }
 
 /// Dual-harmonic breathing `0..=1`: a slow fundamental with a softer second
@@ -511,7 +525,7 @@ fn paint_particles(canvas: &mut StageCanvas, state: &BrainState, right_core: Col
         if cc < 0 || rr < 0 || cc >= stage_w as isize || rr >= stage_h as isize {
             continue;
         }
-        if stage_h >= 8 && (rr == 0 || rr == stage_h as isize - 1) {
+        if stage_h >= 3 && (rr == 0 || rr == stage_h as isize - 1) {
             continue;
         }
         if canvas.no_p[(rr as usize) * stage_w + (cc as usize)] {
@@ -869,7 +883,7 @@ fn render_ascii(state: &BrainState, area: Rect, buf: &mut Buffer) {
         }
     }
 
-    if state.show_wordmark {
+    if state.show_wordmark && !has_gist {
         draw_wordmark(buf, area, tier, r0.saturating_sub(1));
     }
 
@@ -1066,60 +1080,80 @@ pub(crate) fn render_brain(state: &BrainState, area: Rect, buf: &mut Buffer) {
     let bw = target_w.min(avail_w);
     let bh = target_h.min(avail_h);
 
-    enum MeshRef<'a> {
+    enum MeshChoice<'a> {
         Static(&'a BrainMesh),
-        Owned(Box<BrainMesh>),
-    }
-    impl MeshRef<'_> {
-        fn get(&self) -> &BrainMesh {
-            match self {
-                Self::Static(m) => m,
-                Self::Owned(m) => m,
-            }
-        }
+        Cached { w: u16, h: u16, compact: bool },
     }
 
-    let mesh_holder: Option<MeshRef<'_>> = if let Some(m) = state.morph {
+    let mesh_choice: Option<MeshChoice<'_>> = if let Some(m) = state.morph {
         if avail_w >= target_w && avail_h >= target_h {
-            Some(MeshRef::Static(morph_mesh(m)))
+            Some(MeshChoice::Static(morph_mesh(m)))
         } else if is_compact {
             if bw >= 8 && bh >= 3 {
-                Some(MeshRef::Owned(Box::new(build_brain(bw, bh, true))))
+                Some(MeshChoice::Cached {
+                    w: bw,
+                    h: bh,
+                    compact: true,
+                })
             } else {
                 None
             }
         } else if bw >= 22 && bh >= 10 {
-            Some(MeshRef::Owned(Box::new(build_brain(bw, bh, false))))
+            Some(MeshChoice::Cached {
+                w: bw,
+                h: bh,
+                compact: false,
+            })
         } else if bw >= 10 && bh >= 4 {
-            Some(MeshRef::Owned(Box::new(build_brain(bw, bh, true))))
+            Some(MeshChoice::Cached {
+                w: bw,
+                h: bh,
+                compact: true,
+            })
         } else {
             None
         }
     } else if is_compact {
         if bw == COMPACT_W && bh == COMPACT_H {
-            Some(MeshRef::Static(compact_mesh()))
+            Some(MeshChoice::Static(compact_mesh()))
         } else if bw >= 8 && bh >= 3 {
-            Some(MeshRef::Owned(Box::new(build_brain(bw, bh, true))))
+            Some(MeshChoice::Cached {
+                w: bw,
+                h: bh,
+                compact: true,
+            })
         } else {
             None
         }
     } else if bw == HERO_W && bh == HERO_H {
-        Some(MeshRef::Static(hero_mesh()))
+        Some(MeshChoice::Static(hero_mesh()))
     } else if bw >= 22 && bh >= 10 {
-        Some(MeshRef::Owned(Box::new(build_brain(bw, bh, false))))
+        Some(MeshChoice::Cached {
+            w: bw,
+            h: bh,
+            compact: false,
+        })
     } else if bw >= 10 && bh >= 4 {
-        Some(MeshRef::Owned(Box::new(build_brain(bw, bh, true))))
+        Some(MeshChoice::Cached {
+            w: bw,
+            h: bh,
+            compact: true,
+        })
     } else {
         None
     };
-    let mesh_ref = mesh_holder.as_ref().map(MeshRef::get);
 
-    let actual_w = mesh_ref.map_or(0, |m| m.w);
-    let actual_h = mesh_ref.map_or(0, |m| m.rows);
+    let (actual_w, actual_h) = match mesh_choice {
+        Some(MeshChoice::Static(m)) => (m.w, m.rows),
+        Some(MeshChoice::Cached { w, h, compact }) => {
+            with_cached_shrunk_mesh(w, h, compact, |m| (m.w, m.rows))
+        }
+        None => (0, 0),
+    };
     let c0 = area.width.saturating_sub(actual_w) / 2;
     let r0 = plan_layout(state, area).brain.y - area.y;
 
-    let wordmark_y = if state.show_wordmark {
+    let wordmark_y = if state.show_wordmark && !has_gist {
         Some(r0.saturating_sub(if large_wordmark { 3 } else { 1 }))
     } else {
         None
@@ -1231,17 +1265,34 @@ pub(crate) fn render_brain(state: &BrainState, area: Rect, buf: &mut Buffer) {
             );
         }
 
-        if let Some(mesh) = mesh_ref {
-            paint_mesh(
-                canvas,
-                mesh,
-                c0,
-                r0,
-                state,
-                right_core,
-                right_hi,
-                halo_center,
-            );
+        match mesh_choice {
+            Some(MeshChoice::Static(mesh)) => {
+                paint_mesh(
+                    canvas,
+                    mesh,
+                    c0,
+                    r0,
+                    state,
+                    right_core,
+                    right_hi,
+                    halo_center,
+                );
+            }
+            Some(MeshChoice::Cached { w, h, compact }) => {
+                with_cached_shrunk_mesh(w, h, compact, |mesh| {
+                    paint_mesh(
+                        canvas,
+                        mesh,
+                        c0,
+                        r0,
+                        state,
+                        right_core,
+                        right_hi,
+                        halo_center,
+                    );
+                });
+            }
+            None => {}
         }
 
         paint_particles(canvas, state, right_core);
@@ -1275,6 +1326,101 @@ pub(crate) fn render_brain(state: &BrainState, area: Rect, buf: &mut Buffer) {
             draw_large_wordmark(buf, area, state.caps.color, wy);
         } else {
             draw_wordmark(buf, area, state.caps.color, wy);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::brain::{BrainState, Spark, SparkDir};
+
+    #[test]
+    fn shrunk_mesh_cache_hits_and_misses() {
+        let (w1, h1) = with_cached_shrunk_mesh(16, 6, true, |m| (m.w, m.rows));
+        assert_eq!((w1, h1), (16, 6));
+        let (w2, h2) = with_cached_shrunk_mesh(16, 6, true, |m| (m.w, m.rows));
+        assert_eq!((w2, h2), (16, 6));
+        let (w3, h3) = with_cached_shrunk_mesh(20, 7, true, |m| (m.w, m.rows));
+        assert_eq!((w3, h3), (20, 7));
+    }
+
+    fn base_state() -> BrainState {
+        BrainState {
+            mode: BrainMode::Hero,
+            t: 0.0,
+            left_activity: 0.0,
+            right_activity: 0.0,
+            spark: None,
+            limbs: Vec::new(),
+            show_wordmark: false,
+            stand_in: false,
+            tension: 0.0,
+            morph: None,
+            wake_pulse: 0.0,
+            caps: crate::brain::RenderCaps {
+                color: ColorTier::TrueColor,
+                ascii_only: false,
+            },
+        }
+    }
+
+    #[test]
+    fn render_brain_never_panics_at_tiny_sizes() {
+        for (w, h) in [(0, 0), (1, 1), (20, 5)] {
+            let area = Rect::new(0, 0, w, h);
+            let mut buf = Buffer::empty(area);
+            let state = BrainState {
+                mode: BrainMode::Compact,
+                show_wordmark: true,
+                ..base_state()
+            };
+            render_brain(&state, area, &mut buf);
+        }
+    }
+
+    #[test]
+    fn spark_gist_hides_wordmark() {
+        let area = Rect::new(0, 0, 80, 20);
+        let mut buf = Buffer::empty(area);
+        let state = BrainState {
+            mode: BrainMode::Hero,
+            show_wordmark: true,
+            spark: Some(Spark {
+                dir: SparkDir::LeftToRight,
+                progress: 0.5,
+                gist: Some("sync check".into()),
+            }),
+            ..base_state()
+        };
+        render_brain(&state, area, &mut buf);
+        let text: String = (0..area.height)
+            .flat_map(|y| (0..area.width).map(move |x| (x, y)))
+            .map(|(x, y)| buf[(x, y)].symbol())
+            .collect();
+        assert!(text.contains("sync check"));
+        assert!(!text.contains("Big Brain"));
+    }
+
+    #[test]
+    fn compact_header_particles_skip_border_rows() {
+        let area = Rect::new(0, 0, 60, 5);
+        let mut canvas = StageCanvas::new(area, ColorTier::TrueColor);
+        let state = BrainState {
+            mode: BrainMode::Compact,
+            t: 1.5,
+            ..base_state()
+        };
+        paint_particles(&mut canvas, &state, theme::GEMINI);
+        let w = usize::from(area.width);
+        let h = usize::from(area.height);
+        for c in 0..w {
+            assert_eq!(canvas.bm[c], 0, "top border row must stay clear");
+            assert_eq!(
+                canvas.bm[(h - 1) * w + c],
+                0,
+                "bottom border row must stay clear"
+            );
         }
     }
 }

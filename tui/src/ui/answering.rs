@@ -83,13 +83,22 @@ pub(crate) fn draw_at(f: &mut Frame, app: &App, pal: Pal, area: Rect, now_ms: u6
             },
             hdr,
         );
-        let dot = pal.glyph("●", "o");
         let lw = app.live_wing(Half::Opus).zip(app.live_wing(Half::Neon));
-        let (o1, n1) = match &lw {
-            Some(((a, _), (c, _))) => (format!("{dot} {a}"), format!("{dot} {c}")),
+        let (o_tone, n_tone, _no_pair) = wing_tones(app, lw.as_ref());
+        let o_style = style_wing(Half::Opus, o_tone, pal, false, app.wing_amber(Half::Opus));
+        let n_style = style_wing(Half::Neon, n_tone, pal, false, app.wing_amber(Half::Neon));
+        let (o1, o2, n1, n2) = match &lw {
+            Some(((a, b), (c, d))) => (
+                format!("{} {a}", o_style.glyph),
+                b.clone(),
+                format!("{} {c}", n_style.glyph),
+                d.clone(),
+            ),
             None => (
-                format!("{dot} Opus · synced"),
-                format!("{dot} Neon · synced"),
+                format!("{} Opus · synced", o_style.glyph),
+                String::new(),
+                format!("{} Neon · synced", n_style.glyph),
+                String::new(),
             ),
         };
         let bl = crate::brain::layout(hdr, &brain_state);
@@ -104,7 +113,7 @@ pub(crate) fn draw_at(f: &mut Frame, app: &App, pal: Pal, area: Rect, now_ms: u6
             m.cortex,
         )
         .round() as u16;
-        wings_fx(
+        wings_fx_glyphs(
             app,
             pal,
             f.buffer_mut(),
@@ -113,24 +122,18 @@ pub(crate) fn draw_at(f: &mut Frame, app: &App, pal: Pal, area: Rect, now_ms: u6
             half_w,
             Wing {
                 l1: &o1,
-                s1: bold(pal.fg(theme::CLAUDE)),
-                l2: "",
-                s2: Style::new(),
+                s1: o_style.s1,
+                l2: &o2,
+                s2: o_style.s2,
             },
             Wing {
                 l1: &n1,
-                s1: neon_style(app, pal, bold(pal.fg(theme::GEMINI)), 0.0),
-                l2: "",
-                s2: Style::new(),
+                s1: n_style.s1,
+                l2: &n2,
+                s2: n_style.s2,
             },
-            [
-                theme::CLAUDE,
-                if app.stand_in() {
-                    theme::AMBER_SLATE
-                } else {
-                    theme::GEMINI
-                },
-            ],
+            [o_style.l1_col, n_style.l1_col],
+            [o_style.glyph, n_style.glyph],
         );
     }
     // Gradient hairline under the header, growing out from the centre.
@@ -2092,6 +2095,36 @@ let x = 1;
             let app = App::new(Screen::Answering, 3.3, true, false, ColorTier::TrueColor);
             let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
             term.draw(|f| crate::ui::draw(f, &app)).unwrap();
+        }
+    }
+
+    #[test]
+    fn answering_compact_wings_use_style_wing_and_keep_l2() {
+        let mut r = crate::telemetry::reducer::Reducer::new();
+        r.apply(&crate::telemetry::Envelope {
+            ts_ms: 1000,
+            event: crate::telemetry::Event::StandIn {
+                active: true,
+                model: Some("sonnet".into()),
+            },
+        });
+        let mut app =
+            App::new(Screen::Answering, 3.3, false, false, ColorTier::TrueColor).with_live(r);
+        app.screen = Screen::Answering;
+        let mut term = Terminal::new(TestBackend::new(140, 40)).unwrap();
+        term.draw(|f| crate::ui::draw(f, &app)).unwrap();
+        let buf = term.backend().buffer();
+        let header_text: String = (0..18)
+            .flat_map(|y| (0..140).map(move |x| (x, y)))
+            .map(|(x, y)| buf[(x, y)].symbol())
+            .collect();
+        assert!(
+            header_text.contains("stand-in") || header_text.contains("sonnet"),
+            "expected StandIn state on answering header: {header_text}"
+        );
+        for (w, h) in [(0, 0), (1, 1), (20, 5)] {
+            let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+            t.draw(|f| crate::ui::draw(f, &app)).unwrap();
         }
     }
 }
