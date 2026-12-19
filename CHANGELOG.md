@@ -2,6 +2,29 @@
 
 All notable changes to Big Brain. Versions follow semantic versioning.
 
+## [0.3.0] - 2026-12-19
+
+### Added
+- **Paste images.** Press Ctrl+V in the chat box to paste an image from the clipboard. It is saved as a PNG and shows as an `[Image #1]` chip. When you send, both brains get the file's path, so they can read the picture.
+- **Drag and drop files.** Drop one or more files or images onto the chat box and they become chips. HEIC, TIFF and BMP images are converted to PNG first.
+- **Slash command menu.** Type `/` at the start of the message to see a filtered list (Up/Down to move, Enter or Tab to pick, Esc to close).
+  - Local to the TUI: `/help`, `/cls` (clears the transcript on screen only), `/quit`.
+  - Sent to both brains: `/compact`, `/clear` (clears both brains and the screen), `/model`, `/usage`.
+  - Sent to one brain: `/opus <command>` or `/neon <command>`.
+  - Unknown commands show a notice and send nothing.
+- **`@` file picker.** Type `@` to search the project's files and insert the one you pick. Paths with spaces are quoted. `~/` works too.
+- **Stop and queue.** Press Esc twice quickly, or click Stop, to cancel the current turn in both brains. The TUI keeps running.
+- **Message queue.** Messages sent while the brains are busy wait in a strip above the input and go out when both are idle. Click or press a key to remove one. Alt+Enter sends a message straight away and steers the brains now.
+- **Copy a message.** Press `c` on a focused message to copy it to the clipboard, with a short confirmation.
+- **Markdown.** Answers now show italics, links, and tables.
+
+### Changed
+- Each screen shows its own hint in the chat box, instead of the same generic "Ask Big Brain" text.
+- Your messages no longer show the internal `<hc from=...>` wrapper text.
+- The brain view is smoother: labels no longer overlap the title, the compact view redraws less, tip labels fit when there are several limbs, and particles stay off the edge.
+- In the compact view, the brains' wings show their status line again (offline, needs attention, quota out, stand-in).
+- Gemini's Helium model is recognised, so its activity shows correctly.
+
 ## [0.2.1] - 2026-12-13
 
 ### Fixed
