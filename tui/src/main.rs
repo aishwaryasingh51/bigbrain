@@ -34,6 +34,7 @@ fn restore_terminal() {
         io::stdout(),
         crossterm::event::DisableMouseCapture,
         crossterm::event::DisableBracketedPaste,
+        crossterm::terminal::EndSynchronizedUpdate,
         crossterm::cursor::Show
     );
     ratatui::restore();
