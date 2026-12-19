@@ -1363,6 +1363,32 @@ pub(crate) fn draw_thread_at(
             ),
             pal.fg(theme::MUTED),
         );
+        // Record the thread (one screen, nothing to scroll) so the wheel and
+        // PgUp/PgDn can still step to earlier or later turns from here.
+        app.record_thread(card, 1);
+        let (i, n) = app.viewed_position();
+        let hint = match (i > 1, i < n) {
+            (true, true) => Some((
+                "PgUp for earlier · PgDn for later",
+                "PgUp for earlier - PgDn for later",
+            )),
+            (true, false) => Some(("PgUp or scroll for earlier", "PgUp or scroll for earlier")),
+            (false, true) => Some(("PgDn for later", "PgDn for later")),
+            (false, false) => None,
+        };
+        if let Some((fancy, plain)) = hint
+            && bottom.saturating_sub(y.get()) >= 3
+        {
+            let line = take(1);
+            put(
+                f.buffer_mut(),
+                line,
+                line.x + 2,
+                line.y,
+                pal.glyph(fancy, plain),
+                pal.fg(theme::MUTED),
+            );
+        }
         return false;
     }
 
