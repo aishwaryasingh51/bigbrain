@@ -101,7 +101,7 @@ pub fn draw(f: &mut Frame, app: &App, pal: Pal, area: Rect) {
     let placeholder = if no_pair {
         "Run bigbrain tui to start a pair..."
     } else {
-        "Ask Big Brain anything..."
+        "Ask Big Brain anything... (/ commands, @ files)"
     };
     prompt_box(f, app, pal, prompt, placeholder, theme::BORDER);
     let link = if no_pair { "no pair" } else { "herdr linked" };
