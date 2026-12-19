@@ -2539,6 +2539,26 @@ mod tests {
         assert_eq!(a.viewed_position(), (1, 2));
     }
 
+    #[test]
+    fn stepping_turns_keeps_fx_answer_key_but_a_new_answer_changes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = unanswered_after_answered(dir.path());
+        save(dir.path(), "a2", "next answer", 0);
+        a.on_telemetry_at(&envl(2, ready("a2", 0)), 3);
+        assert_eq!(a.turns().len(), 2);
+        let k0 = crate::fx::Obs::of(&a).answer_key;
+        assert_ne!(k0, 0);
+        a.step_turn(true);
+        assert_eq!(crate::fx::Obs::of(&a).answer_key, k0, "older turn");
+        a.step_turn(false);
+        assert_eq!(crate::fx::Obs::of(&a).answer_key, k0, "back to newest");
+        type_str(&mut a, "third");
+        a.on_key_at(key(KeyCode::Enter), 4);
+        save(dir.path(), "a3", "third answer", 0);
+        a.on_telemetry_at(&envl(3, ready("a3", 0)), 5);
+        assert_ne!(crate::fx::Obs::of(&a).answer_key, k0, "new answer");
+    }
+
     fn send(a: &mut App, text: &str, now: u64) {
         a.send_message(text.to_string(), false, now);
     }

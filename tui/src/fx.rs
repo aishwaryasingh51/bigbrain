@@ -73,7 +73,8 @@ pub struct Obs {
     /// 0 Opus, 1 Neon.
     pub peek_half: u8,
     pub expanded: bool,
-    /// Identity of the answer on screen (0 = none).
+    /// Identity of the newest turn's answer (0 = none). Deliberately not the
+    /// viewed turn's: scrolling between turns must not replay the reveal.
     pub answer_key: u64,
     /// Motion allowed: animating and TrueColor.
     pub enabled: bool,
@@ -83,11 +84,15 @@ impl Obs {
     pub fn of(app: &crate::app::App) -> Self {
         use crate::app::Screen;
         use crate::telemetry::Half;
-        let answer_key = app.current_answer().map_or(0, |d| {
-            d.id.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
-                (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
-            }) | 1
-        });
+        let answer_key = app
+            .turns()
+            .last()
+            .and_then(|t| t.answer.as_ref())
+            .map_or(0, |d| {
+                d.id.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+                    (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+                }) | 1
+            });
         Self {
             screen: match app.screen {
                 Screen::Idle => 0,
@@ -639,6 +644,24 @@ mod tests {
         run(&mut e, &mut buf, off, 0.016);
         assert!(!e.is_active());
         assert_eq!(buf, before);
+    }
+
+    #[test]
+    fn viewed_turn_changes_do_not_replay_the_thread_reveal() {
+        // answer_key tracks the newest answer, so scrolling between turns
+        // leaves it unchanged and triggers nothing.
+        let mut e = FxEngine::new();
+        let mut o = on();
+        o.screen = 2;
+        o.answer_key = 5;
+        run(&mut e, &mut filled(60, 20), o, 0.0);
+        for _ in 0..4 {
+            run(&mut e, &mut filled(60, 20), o, 0.016);
+            assert!(!e.is_active(), "same newest answer: no fade");
+        }
+        o.answer_key = 9;
+        run(&mut e, &mut filled(60, 20), o, 0.016);
+        assert!(e.is_active(), "a new answer reveals");
     }
 
     #[test]
