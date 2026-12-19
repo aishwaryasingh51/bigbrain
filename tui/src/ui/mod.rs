@@ -4,6 +4,7 @@ mod answering;
 mod approval_bar;
 mod extras;
 mod idle;
+mod mdext;
 pub mod peek;
 mod strip;
 mod thinking;

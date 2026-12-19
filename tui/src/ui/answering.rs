@@ -216,6 +216,19 @@ fn parse_inline_spans(text: &str, pal: Pal, base_fg: Color) -> Vec<(String, Styl
         code_st = code_st.bg(pal.c(theme::CARD));
     }
 
+    let italic_st = plain_st.add_modifier(Modifier::ITALIC);
+    let link_st = pal.fg(theme::KEY).add_modifier(Modifier::UNDERLINED);
+    let dim_st = pal.fg(theme::MUTED);
+    let mut chip_st = bold(pal.fg(theme::KEY));
+    if pal.tier == ColorTier::TrueColor {
+        chip_st = chip_st.bg(pal.c(theme::CARD));
+    }
+    let flush = |out: &mut Vec<(String, Style)>, plain: &mut String| {
+        if !plain.is_empty() {
+            out.push((std::mem::take(plain), plain_st));
+        }
+    };
+
     let mut out = Vec::new();
     let mut rest = text;
     let mut plain = String::new();
@@ -243,14 +256,28 @@ fn parse_inline_spans(text: &str, pal: Pal, base_fg: Color) -> Vec<(String, Styl
                 out.push((after_bold.to_string(), bold_st));
                 break;
             }
+        } else if let Some((tok, after)) = mdext::chip_at(rest) {
+            flush(&mut out, &mut plain);
+            out.push((tok.to_string(), chip_st));
+            rest = after;
+        } else if let Some((label, url, after)) = mdext::link_at(rest) {
+            flush(&mut out, &mut plain);
+            out.push((label.to_string(), link_st));
+            out.push((format!(" ({url})"), dim_st));
+            rest = after;
+        } else if let Some((inner, after)) = mdext::italic_at(
+            rest,
+            plain.chars().last().is_some_and(char::is_alphanumeric),
+        ) {
+            flush(&mut out, &mut plain);
+            out.push((inner.to_string(), italic_st));
+            rest = after;
         } else if let Some(ch) = rest.chars().next() {
             plain.push(ch);
             rest = &rest[ch.len_utf8()..];
         }
     }
-    if !plain.is_empty() {
-        out.push((plain, plain_st));
-    }
+    flush(&mut out, &mut plain);
     out
 }
 
@@ -435,6 +462,54 @@ fn is_horizontal_rule(trimmed: &str) -> bool {
     matches!(first, '-' | '*' | '_') && no_space.chars().all(|c| c == first)
 }
 
+/// A table: header in bold, a rule under it, cells cut to fit `body_w`.
+fn push_table(rows: &mut Vec<MdRow>, table: &[Vec<String>], pal: Pal, body_w: usize, fg: Color) {
+    let widths = mdext::col_widths(table, body_w);
+    let sep = format!(" {} ", pal.glyph("│", "|"));
+    let border = pal.fg(theme::BORDER);
+    for (ri, row) in table.iter().enumerate() {
+        let mut spans: Vec<Span<'static>> = Vec::new();
+        for (ci, w) in widths.iter().enumerate() {
+            if ci > 0 {
+                spans.push(Span::styled(sep.clone(), border));
+            }
+            let cell = row.get(ci).map_or("", String::as_str);
+            let mut used = 0;
+            for (text, st) in parse_inline_spans(cell, pal, fg) {
+                let st = if ri == 0 {
+                    st.add_modifier(Modifier::BOLD)
+                } else {
+                    st
+                };
+                let room = w.saturating_sub(used);
+                if room == 0 {
+                    break;
+                }
+                let t = trunc(&text, room);
+                used += t.width();
+                spans.push(Span::styled(t, st));
+            }
+            if ci + 1 < widths.len() {
+                spans.push(Span::raw(" ".repeat(w.saturating_sub(used))));
+            }
+        }
+        rows.push(MdRow {
+            spans,
+            is_blank: false,
+            is_code: false,
+        });
+        if ri == 0 {
+            let dash = pal.glyph("─", "-");
+            let total = widths.iter().sum::<usize>() + 3 * widths.len().saturating_sub(1);
+            rows.push(MdRow {
+                spans: vec![Span::styled(dash.repeat(total.min(body_w)), border)],
+                is_blank: false,
+                is_code: false,
+            });
+        }
+    }
+}
+
 fn render_markdown(md: &str, pal: Pal, body_w: usize) -> Vec<MdRow> {
     let body_w = body_w.max(1);
     let plain_fg = pal.mix(theme::TEXT, theme::BG, 0.16);
@@ -449,8 +524,25 @@ fn render_markdown(md: &str, pal: Pal, body_w: usize) -> Vec<MdRow> {
     let mut bullet_idx = 0usize;
     let dots = [theme::CLAUDE, theme::KEY, theme::GEMINI];
 
-    for raw_line in md.lines() {
+    let lines: Vec<&str> = md.lines().collect();
+    let mut li = 0;
+    while li < lines.len() {
+        let raw_line = lines[li];
+        li += 1;
         let trimmed = raw_line.trim();
+        if !in_fence
+            && mdext::is_table_line(trimmed)
+            && lines.get(li).is_some_and(|n| mdext::is_separator(n.trim()))
+        {
+            let mut table = vec![mdext::cells(trimmed)];
+            li += 1;
+            while li < lines.len() && mdext::is_table_line(lines[li].trim()) {
+                table.push(mdext::cells(lines[li].trim()));
+                li += 1;
+            }
+            push_table(&mut rows, &table, pal, body_w, plain_fg);
+            continue;
+        }
         if trimmed.starts_with("```") {
             in_fence = !in_fence;
             continue;
@@ -1045,11 +1137,12 @@ pub(crate) fn draw_thread_at(
     f.render_widget(block, bubble);
     // The user's own submitted text wins; the relay's reworded prompt in the
     // answer document is only a fallback (e.g. replayed history).
-    let prompt_str: String = match (app.viewed_turn(), app.current_answer()) {
-        (Some(t), _) if !t.prompt.is_empty() => strip_escapes(&t.prompt),
-        (_, Some(doc)) if !doc.prompt.is_empty() => strip_escapes(&doc.prompt),
-        _ => app.prompt_text(),
-    };
+    let prompt_str: String =
+        crate::telemetry::footer::clean_prompt(&match (app.viewed_turn(), app.current_answer()) {
+            (Some(t), _) if !t.prompt.is_empty() => strip_escapes(&t.prompt),
+            (_, Some(doc)) if !doc.prompt.is_empty() => strip_escapes(&doc.prompt),
+            _ => app.prompt_text(),
+        });
     // One cell of padding between the border and the "you" label.
     let padded = Rect {
         x: inner.x + u16::from(inner.width > 1),
@@ -1414,6 +1507,51 @@ pub(crate) fn draw_thread_at(
 mod tests {
     use super::*;
     use crate::app::{App, Screen};
+
+    fn pal() -> Pal {
+        Pal {
+            tier: ColorTier::TrueColor,
+            ascii: false,
+        }
+    }
+
+    fn row_text(r: &MdRow) -> String {
+        r.spans.iter().map(|s| s.content.as_ref()).collect()
+    }
+
+    #[test]
+    fn markdown_italic_links_chips_have_styles() {
+        let segs = parse_inline_spans(
+            "an *odd* [doc](https://x.y) and [Image #2] snake_case",
+            pal(),
+            theme::TEXT,
+        );
+        let find = |t: &str| segs.iter().find(|(s, _)| s == t).unwrap().1;
+        assert!(find("odd").add_modifier.contains(Modifier::ITALIC));
+        assert!(find("doc").add_modifier.contains(Modifier::UNDERLINED));
+        assert_eq!(find(" (https://x.y)").fg, Some(pal().c(theme::MUTED)));
+        assert!(find("[Image #2]").add_modifier.contains(Modifier::BOLD));
+        let all: String = segs.iter().map(|(s, _)| s.as_str()).collect();
+        assert!(all.contains("snake_case"));
+    }
+
+    #[test]
+    fn markdown_table_renders_aligned_rows_that_fit() {
+        let md = "| name | value |\n|---|---|\n| alpha | 1 |\n| a much longer cell | 22 |\n\nafter";
+        for w in [60usize, 14, 4] {
+            let rows = render_markdown(md, pal(), w);
+            assert!(rows.len() >= 5, "{rows:?}");
+            for r in &rows {
+                assert!(row_text(r).width() <= w.max(1) + 3, "{w}: {}", row_text(r));
+            }
+        }
+        let rows = render_markdown(md, pal(), 60);
+        assert_eq!(row_text(&rows[0]).trim_end(), "name               │ value");
+        assert!(row_text(&rows[1]).starts_with('─'));
+        assert_eq!(row_text(&rows[2]).trim_end(), "alpha              │ 1");
+        assert_eq!(row_text(rows.last().unwrap()), "after");
+    }
+
     use crate::telemetry::answer::{AnswerDoc, Disagreement, save_answer};
     use crate::telemetry::reducer::Reducer;
     use crate::telemetry::{Envelope, Event};

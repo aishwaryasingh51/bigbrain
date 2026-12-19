@@ -4,6 +4,7 @@ pub mod app;
 pub mod approval;
 pub mod brain;
 pub mod chat;
+pub mod clip;
 pub mod composer;
 pub mod fx;
 pub mod headless;

@@ -498,7 +498,9 @@ impl App {
     pub fn prompt_text(&self) -> String {
         match &self.live {
             None => DEMO_PROMPT.to_string(),
-            Some(r) => r.last_prompt().unwrap_or("watching Big Brain…").to_string(),
+            Some(r) => crate::telemetry::footer::clean_prompt(
+                r.last_prompt().unwrap_or("watching Big Brain…"),
+            ),
         }
     }
 
@@ -935,6 +937,7 @@ impl App {
             KeyCode::Char('?') => self.help_open = true,
             KeyCode::Enter | KeyCode::Char('i') => self.input_focused = true,
             KeyCode::Char('x') => self.unqueue_last(),
+            KeyCode::Char('c') => self.copy_viewed(now_ms),
             KeyCode::Up => self.scroll_by(-1, now_ms),
             KeyCode::Down => self.scroll_by(1, now_ms),
             KeyCode::Home => self.scroll = 0,
@@ -1372,6 +1375,25 @@ impl App {
     /// Interrupts asked for since the last call (the event loop presses the keys).
     pub fn take_interrupts(&mut self) -> u32 {
         std::mem::take(&mut self.cx.interrupts)
+    }
+
+    /// `c` while blurred: copy the message on screen (the answer, else the question).
+    fn copy_viewed(&mut self, now_ms: u64) {
+        let text = self.viewed_turn().and_then(|t| {
+            t.answer
+                .as_ref()
+                .map(|a| a.markdown.clone())
+                .filter(|m| !m.trim().is_empty())
+                .or_else(|| Some(t.prompt.clone()).filter(|p| !p.is_empty()))
+        });
+        let Some(text) = text else {
+            self.cx.set_notice("nothing to copy", now_ms);
+            return;
+        };
+        match crate::clip::copy(&text) {
+            Ok(_) => self.cx.set_notice("copied", now_ms),
+            Err(e) => self.cx.set_notice(e, now_ms),
+        }
     }
 
     /// Remove the newest queued message.
@@ -2951,5 +2973,17 @@ mod tests {
         assert_eq!(a.popup().unwrap().items[0].label, "my notes.md");
         a.on_key_at(key(KeyCode::Enter), 2);
         assert_eq!(a.input(), "read @\"docs/my notes.md\"  now");
+    }
+
+    #[test]
+    fn c_copies_only_while_blurred_and_never_panics_without_a_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = chat_app(dir.path());
+        // Focused: `c` is just a letter.
+        a.on_key_at(key(KeyCode::Char('c')), 1);
+        assert_eq!(a.input(), "c");
+        a.on_key_at(key(KeyCode::Esc), 2);
+        a.on_key_at(key(KeyCode::Char('c')), 3);
+        assert_eq!(a.notice_at(3), Some("nothing to copy"));
     }
 }

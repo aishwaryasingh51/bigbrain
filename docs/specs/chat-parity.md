@@ -28,7 +28,7 @@ The Big Brain chat box should do what the Claude Code and agy chat boxes do: pas
 11. `~/` expands to the home folder. The picked path is inserted, quoted if it has spaces.
 
 **E. Interrupt and queue**
-12. Esc pressed twice within 1 second while the brains are working, or a click on a Stop button, cancels the active turn in both panes. Claude Code gets Esc through `hc keys`. Both panes are interrupted with `hc interrupt` (esc on Claude Code and on agy 1.5.32, confirmed). It never quits the TUI.
+12. Esc pressed twice within 1 second while the brains are working, or a click on a Stop button, cancels the active turn in both panes. Both panes are interrupted with `hc interrupt` (esc on Claude Code and on agy 1.5.32, confirmed). It never quits the TUI.
 13. A message sent while the brains are working goes into a queue strip above the input and is delivered when both halves are idle. A queued item can be removed (click or key).
 14. The existing steer stays as an explicit choice: Alt+Enter means "steer now".
 

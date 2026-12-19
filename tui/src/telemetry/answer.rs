@@ -104,7 +104,8 @@ impl Disagreement {
 impl AnswerDoc {
     /// Strip escape sequences from every text field (applied on load).
     pub fn clean(&mut self) {
-        self.prompt = strip_escapes(&self.prompt);
+        // Transport wrappers (hc, pasted_content, footer) never reach the screen.
+        self.prompt = super::footer::clean_prompt(&strip_escapes(&self.prompt));
         self.markdown = strip_escapes(&self.markdown);
         self.disagreements.iter_mut().for_each(Disagreement::clean);
     }
@@ -507,6 +508,10 @@ mod tests {
         );
         let got = load_answer(dir.path(), "s1", "a1").unwrap();
         assert_eq!(got.prompt, "p");
+        let mut d = got.clone();
+        d.prompt = "<hc from=\"t8z\">hello</hc>".into();
+        d.clean();
+        assert_eq!(d.prompt, "hello");
         assert_eq!(got.markdown, "# hi");
         assert_eq!(got.disagreements[0].topic, "t");
         // No temp files left behind.
