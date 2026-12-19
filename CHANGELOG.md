@@ -2,6 +2,12 @@
 
 All notable changes to Big Brain. Versions follow semantic versioning.
 
+## [0.3.1] - 2026-12-19
+
+### Fixed
+- The main screen no longer flickers in large patches. Each frame is now drawn in one go (terminals that support synchronized output show it only when complete), the soft glow behind each helper no longer pulses as a big block, and the background glow stays steady.
+- Every running helper now shows its model, job and timer, not just the newest one. Labels are shortened to fit, kept on screen, and staggered so they don't overlap.
+
 ## [0.3.0] - 2026-12-19
 
 ### Added
