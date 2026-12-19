@@ -2,6 +2,29 @@
 
 All notable changes to Big Brain. Versions follow semantic versioning.
 
+## [0.4.0] - 2026-12-19
+
+### Added
+- **Continuous stacked transcript.** All turns stack chronologically in one scrollable stream with smooth mouse-wheel and `PgUp`/`PgDn` scrolling, auto-follow pinned to the bottom (with a `↓ new answer` pill when scrolled up), full wrapped multi-line user prompts, per-turn disagreement cards (`Tab` or click), and per-turn row caching (`TurnRowCache`) for smooth scrolling in long sessions.
+- **Copy visible answer.** Press `c` to copy the visible answer to the clipboard.
+
+### Changed
+- **Input and shortcuts.** Typing always goes to the chat box; clicks and stray keys never accidentally quit or freeze the screen, and demo `1`/`2`/`3`/`Space` keys are disabled in live chat.
+- **Reliable newlines and steering.** `Shift+Enter` (via the kitty keyboard protocol), trailing `\` + Enter, and `Ctrl+J` insert newlines; `Ctrl+S` steers the brains immediately; failed sends restore the draft; the input cap is raised to 20,000 characters.
+- **`Ctrl+C` and `Esc` behavior.** `Ctrl+C` clears the draft, stops work, or detaches on double-press. `Esc Esc` keeps focus in the chat box, and closing a menu no longer triggers a stop.
+- **Stop pauses the queue.** Clicking Stop or interrupting work pauses the queued strip instead of firing the next queued item automatically.
+- **`Tab` priority.** `Tab` picks open menu items before toggling splits.
+
+### Fixed
+- **Scrolling without replay.** Scrolling through the transcript no longer replays transition fades.
+- **Visual layout and overlap.** Docked strips and approval bars no longer overlap hero axons or helper labels. Narrow stacked helper fallbacks show `+N` / `+N more`.
+- **Attachment chips.** Real `[Image #N]` chips render as distinct tinted pills.
+- **Menus and pickers.** The `/` slash menu is full-width and bordered with an overflow count and navigation hint. The `@` file picker shows indexing and empty states.
+- **Approval and peek UI.** Approve/Deny/Peek pills are color-coded with cleaner narrow approval wings. Peek tabs show live status dots.
+- **Footers and help.** Narrow footers drop whole `·`-separated segments without mid-word clipping. The Help card fits 24 rows and matches live keys.
+- **Telemetry filtering.** Internal harness and subagent messages are filtered from appearing as user prompts on both Claude and agy.
+- **Paste filenames.** Pasted image filenames use unique `create_new` creation across restarts.
+
 ## [0.3.2] - 2026-12-19
 
 ### Fixed
