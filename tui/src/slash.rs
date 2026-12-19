@@ -139,7 +139,7 @@ pub enum Route {
 }
 
 /// True when `text` is a slash command and not ordinary prose (`/` first, then a
-/// letter). A path such as `/Users/x` has a second slash in its first word.
+/// letter). A path such as `/opt/x` has a second slash in its first word.
 pub fn is_command(text: &str) -> bool {
     let t = text.trim_start();
     let mut c = t.chars();
@@ -243,7 +243,7 @@ mod tests {
     fn detects_commands_not_paths() {
         assert!(is_command("/model"));
         assert!(is_command("  /usage now"));
-        assert!(!is_command("/Users/x/file.png"));
+        assert!(!is_command("/opt/x/file.png"));
         assert!(!is_command("/"));
         assert!(!is_command("hello /model"));
     }

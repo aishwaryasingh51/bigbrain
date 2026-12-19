@@ -273,7 +273,7 @@ mod tests {
             Some((8, "src/ap".into()))
         );
         assert_eq!(active_mention("@a", 2), Some((0, "a".into())));
-        assert_eq!(active_mention("mail me@x.com", 13), None);
+        assert_eq!(active_mention("mail me@host", 12), None);
         assert_eq!(active_mention("@a b", 4), None);
         assert_eq!(active_mention("no at", 5), None);
         assert_eq!(active_mention("héllo @é", 8), Some((6, "é".into())));
