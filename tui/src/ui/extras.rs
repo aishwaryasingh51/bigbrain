@@ -67,46 +67,59 @@ pub fn draw_transcript(f: &mut Frame, app: &App, pal: Pal) {
     }
 }
 
-const HELP_KEY_W: usize = 24;
+const HELP_KEY_W: usize = 28;
 
-const HELP: &[(&str, &str)] = &[
-    ("Chat box", ""),
-    ("Enter", "send"),
-    (
-        "Alt/Shift+Enter, ^j",
-        "new line (Alt+Enter while working: steer now)",
-    ),
-    (
-        "/ , @",
-        "commands menu, file picker (Up/Down, Enter or Tab, Esc)",
-    ),
-    (
-        "Esc Esc, ^x",
-        "stop both halves while working, unqueue the last",
-    ),
-    ("While working", "Enter queues; it sends when both are idle"),
-    (
-        "Alt/^ + arrows, ^w, ^k",
-        "word jump, delete word, kill to end",
-    ),
-    ("Up / Down", "earlier messages"),
-    (
-        "PgUp / PgDn, wheel",
-        "scroll the answer, then earlier turns",
-    ),
-    ("Esc", "leave the box"),
-    ("Not typing", ""),
-    ("i or Enter", "type"),
-    ("Up/Down, Home/End", "scroll"),
-    ("1 2 3, Space", "screens, pause"),
-    ("Tab", "expand the split"),
-    ("c, x", "copy the message, unqueue the last"),
-    ("^p, ^b", "peek panes, cortex size"),
-    ("q, Q Q, ^c", "detach, stop the pair, quit now"),
-    ("Mouse", ""),
-    ("click", "box: type there · bar: approve/deny/peek"),
-    ("approvals", "Esc then a/d/p, or Alt+A/D/P"),
-];
+/// Rows of the help card for what this session can actually do: a chat has the
+/// box and its keys; watch-only and the demo have the screen keys.
+fn help_rows(app: &App) -> Vec<(&'static str, &'static str)> {
+    if app.chat.is_some() {
+        return vec![
+            ("Chat box", ""),
+            ("Enter", "send (queues while the halves work)"),
+            ("^j, Shift+Enter, \\ Enter", "new line"),
+            ("^s, Alt+Enter", "steer now (while the halves work)"),
+            (
+                "/ , @",
+                "commands, file picker (Up/Down, Enter or Tab, Esc)",
+            ),
+            ("^v, drag a file in", "attach an image or file"),
+            (
+                "Esc Esc, ^x",
+                "stop both halves (the queue waits), unqueue the last",
+            ),
+            (
+                "Alt/^ + arrows, ^w, ^k, ^u",
+                "word jump, delete word, kill to end, clear",
+            ),
+            ("Up / Down", "earlier messages"),
+            ("PgUp / PgDn, wheel", "scroll the transcript"),
+            ("^p, ^b", "peek panes, cortex size"),
+            ("^c, ^q", "clear the box (empty: twice quits), detach"),
+            ("Esc", "leave the box; typing brings you back"),
+            ("Not typing", ""),
+            ("i or Enter", "type"),
+            ("c, x, ?", "copy the message, unqueue the last, this card"),
+            ("Q Q", "stop the pair"),
+            ("Mouse", ""),
+            ("click", "box: type there · bar: approve/deny/peek"),
+            ("approvals", "Esc then a/d/p, or Alt+A/D/P"),
+        ];
+    }
+    let mut rows = vec![
+        ("Keys", ""),
+        ("Up/Down, Home/End", "scroll"),
+        ("PgUp / PgDn, wheel", "scroll the transcript"),
+    ];
+    if app.live.is_none() {
+        rows.push(("1 2 3, Space", "screens, pause"));
+    }
+    rows.extend([
+        ("Tab", "expand the split"),
+        ("^p, ^b", "peek panes, cortex size"),
+        ("q, Q Q, ^c", "detach, stop the pair, quit now"),
+    ]);
+    rows
+}
 
 /// The `?` help card, centred. Any key closes it.
 pub fn draw_help(f: &mut Frame, app: &App, pal: Pal, area: Rect) {
@@ -115,9 +128,10 @@ pub fn draw_help(f: &mut Frame, app: &App, pal: Pal, area: Rect) {
     }
     // Wide enough for the longest row (2 border + 2 left pad + 1 right pad +
     // key column + description); only narrow terminals truncate.
-    let longest = HELP.iter().map(|(_, d)| d.width()).max().unwrap_or(0);
+    let help = help_rows(app);
+    let longest = help.iter().map(|(_, d)| d.width()).max().unwrap_or(0);
     let w = ((HELP_KEY_W + longest + 5) as u16).min(area.width);
-    let h = (HELP.len() as u16 + 3).min(area.height);
+    let h = (help.len() as u16 + 3).min(area.height);
     let r = Rect::new(
         area.x + (area.width - w) / 2,
         area.y + (area.height - h) / 2,
@@ -148,7 +162,7 @@ pub fn draw_help(f: &mut Frame, app: &App, pal: Pal, area: Rect) {
     f.render_widget(Clear, r);
     f.render_widget(block, r);
     let mut lines = Vec::new();
-    for (k, d) in HELP {
+    for (k, d) in help {
         if d.is_empty() {
             lines.push(ratatui::text::Line::from(ratatui::text::Span::styled(
                 (*k).to_string(),
@@ -204,9 +218,52 @@ mod tests {
                 })
                 .expect(word)
         };
-        let (kx, ky) = find("Enter");
+        let (kx, ky) = find("Tab");
         assert_eq!(buf[(kx, ky)].fg, pal.c(super::super::footer_key_colour()));
-        let (dx, dy) = find("send");
+        let (dx, dy) = find("expand the split");
         assert_eq!(buf[(dx, dy)].fg, pal.c(theme::MUTED));
+    }
+}
+
+#[cfg(test)]
+mod help_tests {
+    use super::*;
+    use crate::app::{App, ChatCfg, Screen};
+    use crate::telemetry::reducer::Reducer;
+    use crate::theme::ColorTier;
+
+    fn rows(app: &App) -> String {
+        help_rows(app)
+            .iter()
+            .map(|(k, d)| format!("{k} {d}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn live_chat_help_lists_paste_and_drop_and_hides_demo_keys() {
+        let app = App::new(Screen::Idle, 0.0, false, false, ColorTier::TrueColor)
+            .with_live(Reducer::new())
+            .with_chat(ChatCfg {
+                session: "s".into(),
+                spool_dir: std::env::temp_dir(),
+                relay: None,
+            });
+        let h = rows(&app);
+        assert!(h.contains("^v") && h.contains("drag a file in"), "{h}");
+        assert!(h.contains("Shift+Enter") && h.contains("^s"), "{h}");
+        assert!(!h.contains("1 2 3") && !h.contains("Space"), "{h}");
+        assert!(!h.contains("then earlier turns"), "{h}");
+        // Fits a 24-row terminal.
+        assert!(help_rows(&app).len() + 3 <= 24);
+    }
+
+    #[test]
+    fn demo_help_keeps_the_screen_keys_and_watch_only_drops_them() {
+        let demo = App::new(Screen::Idle, 0.0, false, false, ColorTier::TrueColor);
+        assert!(rows(&demo).contains("1 2 3, Space"));
+        let watch = App::new(Screen::Idle, 0.0, false, false, ColorTier::TrueColor)
+            .with_live(Reducer::new());
+        assert!(!rows(&watch).contains("1 2 3"));
     }
 }

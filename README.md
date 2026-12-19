@@ -163,12 +163,12 @@ With chat on (`--watch`), the input box has focus.
 | In the chat box | |
 |---|---|
 | `Enter` | Send (or queue while the halves are working) |
-| `Alt+Enter` | Steer immediately while working (otherwise new line) |
-| `Shift+Enter`, `^j` | New line |
+| `^s`, `Alt+Enter` | Steer immediately while working (`Alt+Enter` is a new line when idle) |
+| `^j`, `Shift+Enter`, `\` then `Enter` | New line (`Shift+Enter` needs a terminal with the kitty keyboard protocol; `^j` works everywhere) |
 | `^v` | Paste image from clipboard as an `[Image #N]` chip |
 | `/` | Slash commands (`/help`, `/cls`, `/clear`, `/compact`, `/model`, `/usage`, `/opus`, `/neon`, `/quit`) |
 | `@` | Fuzzy file mentions (`~/` expansion) |
-| `Esc Esc` | Interrupt current work (same as clicking **Stop**) |
+| `Esc Esc` | Interrupt current work (same as clicking **Stop**); the box stays focused and queued messages wait until you press `Enter` on an empty box |
 | `Alt` or `^` + `Left`/`Right` | Jump by word |
 | `^w`, `Alt+Backspace` | Delete word |
 | `^k`, `^a`, `^e` | Kill to end of line, line start, line end |
@@ -177,17 +177,19 @@ With chat on (`--watch`), the input box has focus.
 | `Tab` | Expand or collapse the disagreement split |
 | `^b` | Switch the brain between hero and compact |
 | `^p` | Peek into either half |
-| `Esc` | Leave the box |
-| `^c`, `^q` | Quit |
+| `Esc` | Leave the box (typing brings you back) |
+| `^c` | Clear the box (`Up` brings it back); while working, stop; on an empty box press twice to quit |
+| `^q` | Quit (asks again when the box has a draft) |
 
-| Not typing (box blurred, or demo mode) | |
+| Not typing (after `Esc` on an empty box) | |
 |---|---|
-| `1` / `2` / `3` | Idle / Thinking / Answering |
-| `Space` | Pause |
 | `Up`/`Down`, `Home`/`End` | Scroll |
 | `c` | Copy a transcript message |
+| `x` | Remove the newest queued message |
 | `?` | The help card |
-| `q` | Quit |
+| `Q` `Q` | Stop the pair |
+
+Any other key you press while the box is blurred refocuses it and types. In demo mode (no chat): `1` / `2` / `3` switch screens, `Space` pauses, `q` quits (the `1 2 3` and `Space` keys are not active with live data).
 
 | Approvals | |
 |---|---|
@@ -197,7 +199,7 @@ With chat on (`--watch`), the input box has focus.
 
 Plain `a`, `d` and `p` never act while you are typing.
 
-**Mouse** (on by default): the wheel scrolls the transcript, a click on the chat box focuses it and places the cursor, a click on Approve, Deny or Peek presses that button (risky commands still need a second click within 5 s), and a click elsewhere blurs. Bracketed paste is on: pasted newlines stay in the box and never send.
+**Mouse** (on by default): the wheel scrolls the transcript, a click on the chat box focuses it and places the cursor (a click elsewhere leaves focus alone), a click on Approve, Deny or Peek presses that button (risky commands still need a second click within 5 s). Bracketed paste is on: pasted newlines stay in the box and never send; a paste into a blurred box focuses it, and the box holds up to 20000 characters.
 
 </details>
 
