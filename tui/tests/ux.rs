@@ -100,20 +100,22 @@ fn overscroll_never_runs_past_the_end_so_pgup_moves_at_once() {
     let dir = tempfile::tempdir().unwrap();
     let mut a = long_answer_app(dir.path());
     a.on_key_at(key(KeyCode::Esc), 2000); // blur: PgUp/PgDn work either way
-    let top = draw(&mut a, 100, 30);
-    assert!(top.contains("Line 01"), "{top}");
     let max = a.ui_layout().max_scroll();
     assert!(max > 10, "answer must overflow");
+    // Auto-follow starts at bottom.
+    let bottom = draw(&mut a, 100, 30);
+    assert!(bottom.contains("Line 40"), "{bottom}");
+    assert_eq!(a.scroll(), max, "scroll starts pinned to bottom");
+    // Overscroll clamps cleanly.
     for i in 0..60 {
         a.on_key_at(key(KeyCode::PageDown), 2000 + i);
     }
-    let bottom = draw(&mut a, 100, 30);
-    assert!(bottom.contains("Line 40"), "{bottom}");
     assert_eq!(a.scroll(), max, "scroll is clamped, not left far beyond");
     // One PgUp must change what is on screen.
     a.on_key_at(key(KeyCode::PageUp), 9000);
     let up = draw(&mut a, 100, 30);
     assert!(a.scroll() < max);
+    assert!(!a.follow(), "scrolling up disables follow");
     assert_ne!(up, bottom);
     assert!(!up.contains("Line 40") || up.contains("Line 39"));
 }
@@ -122,16 +124,19 @@ fn overscroll_never_runs_past_the_end_so_pgup_moves_at_once() {
 fn wheel_scrolls_three_rows_per_notch_and_clamps() {
     let dir = tempfile::tempdir().unwrap();
     let mut a = long_answer_app(dir.path());
-    a.on_mouse(mouse(MouseEventKind::ScrollDown, 10, 10), 3000);
-    assert_eq!(a.scroll(), 3);
-    a.on_mouse(mouse(MouseEventKind::ScrollDown, 10, 10), 3010);
-    assert_eq!(a.scroll(), 6);
-    a.on_mouse(mouse(MouseEventKind::ScrollUp, 10, 10), 3020);
-    assert_eq!(a.scroll(), 3);
+    let max = a.ui_layout().max_scroll();
+    assert_eq!(a.scroll(), max);
+    a.on_mouse(mouse(MouseEventKind::ScrollUp, 10, 10), 3000);
+    assert_eq!(a.scroll(), max.saturating_sub(3));
+    a.on_mouse(mouse(MouseEventKind::ScrollUp, 10, 10), 3010);
+    assert_eq!(a.scroll(), max.saturating_sub(6));
+    a.on_mouse(mouse(MouseEventKind::ScrollDown, 10, 10), 3020);
+    assert_eq!(a.scroll(), max.saturating_sub(3));
     for i in 0..100 {
         a.on_mouse(mouse(MouseEventKind::ScrollDown, 10, 10), 4000 + i);
     }
-    assert_eq!(a.scroll(), a.ui_layout().max_scroll());
+    assert_eq!(a.scroll(), max);
+    assert!(a.follow());
 }
 
 #[test]
@@ -349,73 +354,43 @@ fn prompt_mark_and_you_label_have_one_cell_of_padding() {
 }
 
 #[test]
-fn older_turns_are_reached_by_scrolling_up_past_the_top() {
+fn stacked_turns_scroll_continuously_without_paging_badges() {
     let dir = tempfile::tempdir().unwrap();
     let mut a = chat_app(dir.path());
     deliver(&mut a, dir.path(), "a1", "first answer body", 1000);
-    // A second turn, as the user would send it.
     type_str(&mut a, "second question", 1100);
     a.on_key_at(key(KeyCode::Enter), 1100);
     deliver(&mut a, dir.path(), "a2", "second answer body", 2000);
     let s = draw(&mut a, 100, 30);
-    assert!(s.contains("second answer body"), "{s}");
-    a.on_key_at(key(KeyCode::Esc), 2100);
-    a.on_key_at(key(KeyCode::PageUp), 3000);
-    let s = draw(&mut a, 100, 30);
     assert!(s.contains("first answer body"), "{s}");
-    assert!(s.contains("turn 1 of 2"), "{s}");
-    // And back: PgDn at the bottom of an older turn steps forward.
-    a.on_key_at(key(KeyCode::PageDown), 4000);
-    let s = draw(&mut a, 100, 30);
     assert!(s.contains("second answer body"), "{s}");
+    assert!(!s.contains("turn 1 of 2"), "{s}");
+    assert!(!s.contains("turn 2 of 2"), "{s}");
 }
 
 #[test]
-fn a_held_scroll_key_stops_at_the_edge_instead_of_flying_through_turns() {
+fn a_new_answer_while_scrolled_up_does_not_yank_and_shows_pill() {
     let dir = tempfile::tempdir().unwrap();
-    let mut a = chat_app(dir.path());
-    for i in 0..4 {
-        deliver(&mut a, dir.path(), &format!("a{i}"), "body", 1000 + i);
-        type_str(&mut a, "next", 1100);
-        a.on_key_at(key(KeyCode::Enter), 1100);
-    }
-    deliver(&mut a, dir.path(), "a9", "last", 2000);
-    draw(&mut a, 100, 30);
-    a.on_key_at(key(KeyCode::Esc), 2100);
-    // Ten quick presses: one step at most.
-    for i in 0..10 {
-        a.on_key_at(key(KeyCode::PageUp), 5000 + i * 30);
-    }
+    let mut a = long_answer_app(dir.path());
+    a.on_key_at(key(KeyCode::Esc), 2000);
+    a.on_key_at(key(KeyCode::Home), 2100);
+    let top = draw(&mut a, 100, 30);
+    assert!(top.contains("Line 01"), "{top}");
+    assert!(!a.follow());
+    let saved_scroll = a.scroll();
+    // A second answer arrives while scrolled up.
+    deliver(&mut a, dir.path(), "a2", "second answer body", 3000);
     let s = draw(&mut a, 100, 30);
-    assert!(s.contains("turn 4 of 5"), "{s}");
-}
-
-#[test]
-fn a_new_answer_while_reading_an_earlier_turn_does_not_yank_the_view() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut a = chat_app(dir.path());
-    deliver(&mut a, dir.path(), "a1", "first answer body", 1000);
-    type_str(&mut a, "q2", 1100);
-    a.on_key_at(key(KeyCode::Enter), 1100);
-    deliver(&mut a, dir.path(), "a2", "second answer body", 2000);
-    draw(&mut a, 100, 30);
-    a.on_key_at(key(KeyCode::Esc), 2100);
-    a.on_key_at(key(KeyCode::PageUp), 3000);
-    let s = draw(&mut a, 100, 30);
-    assert!(s.contains("first answer body"));
-    // A third answer arrives unprompted.
-    deliver(&mut a, dir.path(), "a3", "third answer body", 4000);
-    let s = draw(&mut a, 100, 30);
-    assert!(s.contains("first answer body"), "{s}");
+    assert_eq!(a.scroll(), saved_scroll);
+    assert!(s.contains("Line 01"), "{s}");
+    assert!(a.new_below());
     assert!(s.contains("new answer"), "{s}");
-    assert!(s.contains("turn 1 of 3"), "{s}");
-    // Going to the newest turn clears the hint and shows it.
-    a.on_key_at(key(KeyCode::End), 4100);
-    a.on_key_at(key(KeyCode::PageDown), 6000);
-    a.on_key_at(key(KeyCode::PageDown), 8000);
+    // Going to the bottom clears the pill and shows the new answer.
+    a.on_key_at(key(KeyCode::End), 4000);
     let s = draw(&mut a, 100, 30);
-    assert!(s.contains("third answer body"), "{s}");
-    assert!(!s.contains("new answer"), "{s}");
+    assert!(s.contains("second answer body"), "{s}");
+    assert!(!a.new_below());
+    assert!(a.follow());
 }
 
 #[test]
@@ -659,62 +634,56 @@ fn clicks_never_leave_the_bar_armed_for_plain_letters() {
 }
 
 #[test]
-fn wheel_and_pgup_on_the_thinking_screen_do_not_step_turns() {
+fn rapid_unanswered_prompts_omit_no_answer_yet_on_non_last_turns() {
     let dir = tempfile::tempdir().unwrap();
     let mut a = chat_app(dir.path());
-    deliver(&mut a, dir.path(), "a1", "first answer body", 1000);
-    type_str(&mut a, "second", 1100);
+    type_str(&mut a, "first prompt", 1000);
+    a.on_key_at(key(KeyCode::Enter), 1000);
+    type_str(&mut a, "second prompt", 1100);
     a.on_key_at(key(KeyCode::Enter), 1100);
-    assert_eq!(a.screen, Screen::Thinking);
-    draw(&mut a, 100, 30);
-    a.on_mouse(mouse(MouseEventKind::ScrollUp, 10, 10), 5000);
-    a.on_key_at(key(KeyCode::PageUp), 6000);
-    a.on_key_at(key(KeyCode::Esc), 6100);
-    a.on_key_at(key(KeyCode::PageUp), 7000);
-    assert_eq!(a.viewed_position(), (2, 2));
-    // The answer then lands normally: revealed, no "new" pill.
-    deliver(&mut a, dir.path(), "a2", "second answer body", 8000);
+    a.screen = Screen::Answering;
     let s = draw(&mut a, 100, 30);
-    assert!(s.contains("second answer body"), "{s}");
-    assert!(!s.contains("new answer"), "{s}");
+    assert!(s.contains("first prompt"), "{s}");
+    assert!(s.contains("second prompt"), "{s}");
+    assert!(!s.contains("No answer yet"), "{s}");
+    assert!(s.contains("Waiting for answer"), "{s}");
 }
 
 #[test]
-fn thinking_starting_leaves_an_earlier_turn() {
+fn multiline_wrapped_prompt_and_resize_while_scrolled_up() {
     let dir = tempfile::tempdir().unwrap();
     let mut a = chat_app(dir.path());
-    deliver(&mut a, dir.path(), "a1", "first answer body", 1000);
-    type_str(&mut a, "q2", 1100);
-    a.on_key_at(key(KeyCode::Enter), 1100);
-    deliver(&mut a, dir.path(), "a2", "second answer body", 2000);
-    draw(&mut a, 100, 30);
+    a.on_paste("para one\npara two https://example.com/very/long/unbroken/path/for/wrapping 🦀");
+    a.on_key_at(key(KeyCode::Enter), 1000);
+    deliver(&mut a, dir.path(), "a1", &long_md(40), 2000);
+    let s = draw(&mut a, 100, 30);
+    assert!(s.contains("Line 40"), "{s}");
     a.on_key_at(key(KeyCode::Esc), 2100);
-    a.on_key_at(key(KeyCode::PageUp), 3000);
-    assert_eq!(a.viewed_position(), (1, 2));
-    // The halves start work on something new.
-    for event in [
-        Event::UserPrompt { gist: "new".into() },
-        Event::Working { half: Half::Opus },
-    ] {
-        a.on_telemetry_at(&Envelope { ts_ms: 4000, event }, 4000);
-    }
-    a.sync_live(4000);
-    assert_eq!(a.screen, Screen::Thinking);
-    assert_eq!(a.viewed_position(), (2, 2));
+    a.on_key_at(key(KeyCode::Home), 2200);
+    let top = draw(&mut a, 100, 30);
+    assert!(top.contains("para one"), "{top}");
+    assert!(top.contains("para two"), "{top}");
+    assert!(top.contains("🦀"), "{top}");
+    // Resizing while scrolled up clamps scroll without jumping to bottom.
+    let resized = draw(&mut a, 120, 40);
+    assert!(!a.follow());
+    assert!(resized.contains("para one"), "{resized}");
 }
 
 #[test]
-fn a_new_turn_while_scrolled_up_in_the_newest_keeps_the_reader_where_they_were() {
+fn cls_resets_turns_scroll_and_follow() {
     let dir = tempfile::tempdir().unwrap();
     let mut a = long_answer_app(dir.path());
-    // Top of a long answer: scrolled up as far as it goes.
+    a.on_key_at(key(KeyCode::Esc), 2000);
+    a.on_key_at(key(KeyCode::Home), 2100);
+    assert!(!a.follow());
+    a.on_key_at(key(KeyCode::Char('i')), 2200);
+    type_str(&mut a, "/cls", 2300);
+    a.on_key_at(key(KeyCode::Enter), 2400);
+    assert!(a.turns().is_empty());
     assert_eq!(a.scroll(), 0);
-    assert!(a.ui_layout().max_scroll() > 0);
-    deliver(&mut a, dir.path(), "a2", "a different answer", 3000);
-    let s = draw(&mut a, 100, 30);
-    assert!(s.contains("Line 01"), "{s}");
-    assert!(s.contains("new answer"), "{s}");
-    assert_eq!(a.viewed_position(), (1, 2));
+    assert!(a.follow());
+    assert!(!a.new_below());
 }
 
 #[test]

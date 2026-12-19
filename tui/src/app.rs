@@ -28,8 +28,6 @@ pub const REVEAL_MAX_SECS: f64 = 2.5;
 pub const SCROLL_PAGE: usize = 10;
 /// Rows per mouse wheel notch.
 pub const WHEEL_ROWS: usize = 3;
-/// A scroll gesture this long after the last one may step to another turn.
-const TURN_STEP_GAP_MS: u64 = 250;
 /// Viewport height hint for Peek scroll steps when the terminal height is unknown.
 const PEEK_VIEW_HINT: u16 = 24;
 /// Tension while a live disagreement is open (Thinking).
@@ -45,10 +43,9 @@ pub struct Turn {
     pub prompt: String,
     pub answer: Option<AnswerDoc>,
     pub sent_ms: u64,
+    /// Whether this turn's disagreement panel is expanded.
+    pub expanded: bool,
 }
-
-/// Longest user question kept on a turn (chars).
-const TURN_PROMPT_MAX: usize = 400;
 
 /// A message waiting to be sent to the relay (drained by the event loop).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -370,24 +367,26 @@ pub struct App {
     help_open: bool,
     /// Where things were drawn last frame (see [`UiLayout`]).
     ui: Cell<UiLayout>,
-    /// Time of the last scroll gesture (for turn stepping).
-    last_scroll_ms: Option<u64>,
-    /// When the wheel first pushed against a scroll edge (and in which direction).
-    edge_since: Option<(bool, u64)>,
-    /// A newer answer arrived while an older turn or scrolled-up text was on screen.
+    /// Per-turn disagreement chip hitboxes recorded during the last draw.
+    chip_hits: std::cell::RefCell<Vec<(usize, Rect)>>,
+    /// Hitbox of the `↓ new answer` pill recorded during the last draw.
+    new_pill: Cell<Rect>,
+    /// Bottom-most answered turn visible in the viewport during the last draw.
+    visible_copy_turn: Cell<Option<usize>>,
+    /// Whether the transcript stays pinned to the bottom as new content arrives.
+    follow: bool,
+    /// A newer answer arrived while scrolled up (`!follow`).
     new_below: bool,
     send_error: Option<String>,
     outbox: Vec<Outgoing>,
     /// Popup menu, message queue and interrupt timer (see `composer.rs`).
     pub cx: Composer,
     turns: Vec<Turn>,
-    /// Rows scrolled down; `usize::MAX` means the bottom (resolved after the next draw).
+    /// Rows scrolled down over the stacked transcript (`usize::MAX` = bottom).
     scroll: usize,
     reveal_start_ms: Option<u64>,
     reveal_skipped: bool,
     answer_chars: usize,
-    /// How many turns back from the newest the thread is showing (0 = newest).
-    view_back: usize,
     mo: MotionState,
     /// Polish transitions (see `fx.rs`); idle unless motion is on.
     pub fx: crate::fx::FxHandle,
@@ -425,8 +424,10 @@ impl App {
             attachment_jobs: Vec::new(),
             help_open: false,
             ui: Cell::new(UiLayout::default()),
-            last_scroll_ms: None,
-            edge_since: None,
+            chip_hits: std::cell::RefCell::new(Vec::new()),
+            new_pill: Cell::new(Rect::default()),
+            visible_copy_turn: Cell::new(None),
+            follow: true,
             new_below: false,
             send_error: None,
             outbox: Vec::new(),
@@ -436,7 +437,6 @@ impl App {
             reveal_start_ms: None,
             reveal_skipped: false,
             answer_chars: 0,
-            view_back: 0,
             mo: MotionState::new(screen),
             fx: Default::default(),
             now: Instant::now(),
@@ -693,6 +693,9 @@ impl App {
     /// change-only redraws.
     pub fn epoch(&self) -> u64 {
         let live = self.live.as_ref().map_or(0, Reducer::visual_epoch);
+        let exp_bits = self.turns.iter().enumerate().fold(0u64, |acc, (i, t)| {
+            acc ^ (u64::from(t.expanded) << (i % 32))
+        });
         live ^ ((self.screen as u64 + 1) << 56)
             ^ (u64::from(self.cortex_toggled) << 55)
             ^ (u64::from(self.expanded) << 54)
@@ -703,6 +706,8 @@ impl App {
             ^ (u64::from(self.help_open) << 52)
             ^ (u64::from(self.new_below) << 51)
             ^ (u64::from(self.input_note.is_some()) << 50)
+            ^ (u64::from(self.follow) << 49)
+            ^ exp_bits
             ^ u64::from(self.send_error.is_some())
             ^ (self.approvals.epoch(crate::telemetry::now_ms()) << 20)
             ^ self.peek.epoch().rotate_left(7)
@@ -865,7 +870,7 @@ impl App {
             KeyCode::PageUp => self.scroll_by(-(self.page() as isize), now_ms),
             KeyCode::PageDown => self.scroll_by(self.page() as isize, now_ms),
             KeyCode::Tab if self.screen == Screen::Answering => {
-                self.set_expanded(!self.expanded, now_ms);
+                self.toggle_disagreement(now_ms);
             }
             _ if self.input_focused => self.on_input_key(key, ctrl, alt, now_ms),
             _ => self.on_global_key(key, now_ms),
@@ -910,12 +915,10 @@ impl App {
             KeyCode::Delete => self.input.delete(),
             KeyCode::Left if word => self.input.word_left(),
             KeyCode::Right if word => self.input.word_right(),
-            KeyCode::Left if self.input.is_empty() => self.step_turn(true),
-            KeyCode::Right if self.input.is_empty() => self.step_turn(false),
             KeyCode::Left => self.input.left(),
             KeyCode::Right => self.input.right(),
-            KeyCode::Home if self.input.is_empty() => self.scroll = 0,
-            KeyCode::End if self.input.is_empty() => self.scroll = usize::MAX,
+            KeyCode::Home if self.input.is_empty() => self.jump_top(),
+            KeyCode::End if self.input.is_empty() => self.jump_bottom(),
             KeyCode::Home => self.input.home(),
             KeyCode::End => self.input.end(),
             KeyCode::Up => {
@@ -950,8 +953,8 @@ impl App {
             KeyCode::Char('c') => self.copy_viewed(now_ms),
             KeyCode::Up => self.scroll_by(-1, now_ms),
             KeyCode::Down => self.scroll_by(1, now_ms),
-            KeyCode::Home => self.scroll = 0,
-            KeyCode::End => self.scroll = usize::MAX,
+            KeyCode::Home => self.jump_top(),
+            KeyCode::End => self.jump_bottom(),
             _ => {}
         }
     }
@@ -996,68 +999,52 @@ impl App {
         }
     }
 
-    /// Move the transcript by `delta` rows, clamped to what was drawn last. Pushing
-    /// against the top (bottom) steps to the previous (next) turn, but only for a
-    /// fresh gesture, so a held key or a wheel fling stops at the edge.
-    fn scroll_by(&mut self, delta: isize, now_ms: u64) {
-        self.scroll_gesture(delta, now_ms, false);
-    }
-
-    /// `wheel`: a stream of notches never leaves a quiet gap, so pushing against
-    /// the edge for a full gap counts as a fresh gesture too.
-    fn scroll_gesture(&mut self, delta: isize, now_ms: u64, wheel: bool) {
+    /// Move the stacked transcript by `delta` rows, clamped to `0..=max_scroll`.
+    /// Scrolling up sets `follow = false`; reaching the bottom re-enables `follow = true`.
+    fn scroll_by(&mut self, delta: isize, _now_ms: u64) {
         let max = self.ui.get().max_scroll();
-        let cur = self.scroll.min(max);
-        // Only a transcript that was actually drawn can be stepped through.
-        let shown = self.ui.get().thread_drawn;
-        let mut fresh = self
-            .last_scroll_ms
-            .is_none_or(|t| now_ms.saturating_sub(t) >= TURN_STEP_GAP_MS);
-        self.last_scroll_ms = Some(now_ms);
-        let up = delta < 0;
-        let at_edge = if up { cur == 0 } else { cur >= max };
-        if wheel && at_edge {
-            match self.edge_since {
-                Some((d, t)) if d == up => {
-                    if now_ms.saturating_sub(t) >= TURN_STEP_GAP_MS {
-                        fresh = true;
-                    }
-                }
-                _ => self.edge_since = Some((up, now_ms)),
-            }
-        } else {
-            self.edge_since = None;
-        }
-        if fresh {
-            self.edge_since = None;
-        }
+        let cur = self.scroll_pos();
         let step = delta.unsigned_abs();
         if delta < 0 {
-            if cur == 0 && fresh && shown && self.view_back + 1 < self.turns.len() {
-                self.step_turn(true);
-                self.scroll = usize::MAX;
-                return;
-            }
             self.scroll = cur.saturating_sub(step);
-        } else {
-            if cur >= max && fresh && shown && self.view_back > 0 {
-                self.step_turn(false);
-                return;
+            if self.scroll < max {
+                self.follow = false;
             }
+        } else {
             self.scroll = cur.saturating_add(step).min(max);
-        }
-        if self.view_back == 0 && self.scroll >= max {
-            self.new_below = false;
+            if self.scroll >= max {
+                self.follow = true;
+                self.new_below = false;
+            }
         }
     }
 
-    /// Call after each draw: clamp the scroll to what the frame showed (this also
-    /// resolves "scroll to the bottom") and drop the "new" hint once it is in view.
+    fn jump_top(&mut self) {
+        self.scroll = 0;
+        if self.ui.get().max_scroll() > 0 {
+            self.follow = false;
+        }
+    }
+
+    fn jump_bottom(&mut self) {
+        self.scroll = usize::MAX;
+        self.follow = true;
+        self.new_below = false;
+    }
+
+    /// Call after each draw: pin to bottom when following, otherwise clamp to
+    /// `0..=max_scroll` without jumping.
     pub fn after_draw(&mut self) {
         let max = self.ui.get().max_scroll();
-        self.scroll = self.scroll.min(max);
-        if self.view_back == 0 && self.scroll >= max {
+        if self.follow {
+            self.scroll = max;
             self.new_below = false;
+        } else {
+            self.scroll = self.scroll.min(max);
+            if self.scroll >= max {
+                self.follow = true;
+                self.new_below = false;
+            }
         }
     }
 
@@ -1076,6 +1063,21 @@ impl App {
         });
     }
 
+    /// Record visible per-turn disagreement chip hitboxes for click handling.
+    pub fn record_chip_hits(&self, hits: Vec<(usize, Rect)>) {
+        *self.chip_hits.borrow_mut() = hits;
+    }
+
+    /// Record the `↓ new answer` pill rect for click handling.
+    pub fn record_new_pill(&self, r: Rect) {
+        self.new_pill.set(r);
+    }
+
+    /// Record the bottom-most answered turn visible in the viewport (for `c` copy).
+    pub fn record_copy_turn(&self, idx: Option<usize>) {
+        self.visible_copy_turn.set(idx);
+    }
+
     /// Update the recorded layout while drawing.
     pub fn record_layout(&self, f: impl FnOnce(&mut UiLayout)) {
         let mut l = self.ui.get();
@@ -1083,14 +1085,24 @@ impl App {
         self.ui.set(l);
     }
 
-    /// Scroll position as drawn (clamped).
+    /// Scroll position as drawn (pinned to bottom when `follow == true`, else clamped).
     pub fn scroll_pos(&self) -> usize {
-        self.scroll.min(self.ui.get().max_scroll())
+        let max = self.ui.get().max_scroll();
+        if self.follow {
+            max
+        } else {
+            self.scroll.min(max)
+        }
     }
 
-    /// True when a newer answer arrived out of sight.
+    /// Whether the transcript auto-follows the bottom.
+    pub fn follow(&self) -> bool {
+        self.follow
+    }
+
+    /// True when a newer answer arrived while scrolled up (`!follow`).
     pub fn new_below(&self) -> bool {
-        self.new_below
+        !self.follow && self.new_below
     }
     pub fn help_open(&self) -> bool {
         self.help_open
@@ -1120,7 +1132,7 @@ impl App {
                     }
                 } else if !self.help_open {
                     let n = WHEEL_ROWS as isize;
-                    self.scroll_gesture(if up { -n } else { n }, now_ms, true);
+                    self.scroll_by(if up { -n } else { n }, now_ms);
                 }
             }
             MouseEventKind::Down(MouseButton::Left) => self.on_click(ev.column, ev.row, now_ms),
@@ -1180,6 +1192,24 @@ impl App {
             let row = usize::from(y - l.strip.y);
             if row >= 1 && row <= usize::from(l.strip_items) && x + 4 >= l.strip.right() {
                 self.cx.queue.remove(row - 1);
+            }
+            return;
+        }
+        let pill = self.new_pill.get();
+        if self.new_below() && pill.width > 0 && hit(pill) {
+            self.jump_bottom();
+            return;
+        }
+        let chip_hit = self
+            .chip_hits
+            .borrow()
+            .iter()
+            .find(|(_, r)| r.width > 0 && hit(*r))
+            .map(|(idx, _)| *idx);
+        if let Some(idx) = chip_hit {
+            if let Some(t) = self.turns.get_mut(idx) {
+                t.expanded = !t.expanded;
+                self.mo.expand_start = Some(now_ms);
             }
             return;
         }
@@ -1349,17 +1379,19 @@ impl App {
     fn send_message(&mut self, text: String, steer: bool, now_ms: u64) {
         let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
         let gist = sanitize_summary(first, 80);
-        // The user's own words (one line, capped), not the relay's rewording.
-        let own: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        // Keep user prompt paragraphs intact (up to INPUT_MAX_CHARS), normalizing CRLF.
+        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+        let own: String = normalized.chars().take(INPUT_MAX_CHARS).collect();
         self.turns.push(Turn {
-            prompt: own.chars().take(TURN_PROMPT_MAX).collect(),
+            prompt: own,
             answer: None,
             sent_ms: now_ms,
+            expanded: false,
         });
-        self.view_back = 0;
+        self.follow = true;
         self.new_below = false;
         self.reset_reveal();
-        self.scroll = 0;
+        self.scroll = usize::MAX;
         self.set_expanded(false, now_ms);
         self.mo.send_start = Some(now_ms);
         if self.chat.is_some() {
@@ -1481,9 +1513,13 @@ impl App {
     /// Forget the transcript on screen (not the halves).
     fn clear_view(&mut self) {
         self.turns.clear();
-        self.view_back = 0;
         self.scroll = 0;
+        self.follow = true;
         self.new_below = false;
+        self.expanded = false;
+        self.chip_hits.borrow_mut().clear();
+        self.visible_copy_turn.set(None);
+        self.reset_reveal();
     }
 
     /// Stop both halves' active turn (never quits the TUI).
@@ -1510,9 +1546,17 @@ impl App {
         std::mem::take(&mut self.cx.interrupts)
     }
 
-    /// `c` while blurred: copy the message on screen (the answer, else the question).
+    /// `c` while blurred: copy the bottom-most answered turn visible in the
+    /// viewport (falling back to the newest answered turn, or newest prompt).
     fn copy_viewed(&mut self, now_ms: u64) {
-        let text = self.viewed_turn().and_then(|t| {
+        let idx = self
+            .visible_copy_turn
+            .get()
+            .filter(|&i| i < self.turns.len())
+            .or_else(|| self.turns.iter().rposition(|t| t.answer.is_some()))
+            .or_else(|| self.turns.len().checked_sub(1));
+        let text = idx.and_then(|i| {
+            let t = &self.turns[i];
             t.answer
                 .as_ref()
                 .map(|a| a.markdown.clone())
@@ -1526,6 +1570,44 @@ impl App {
         match crate::clip::copy(&text) {
             Ok(_) => self.cx.set_notice("copied", now_ms),
             Err(e) => self.cx.set_notice(e, now_ms),
+        }
+    }
+
+    /// `Tab` on the Answering screen: toggle the newest visible turn with a
+    /// disagreement (falling back to the latest turn with one), or the demo panel.
+    fn toggle_disagreement(&mut self, now_ms: u64) {
+        if self.turns.is_empty() {
+            if self.live.is_none() {
+                self.set_expanded(!self.expanded, now_ms);
+            }
+            return;
+        }
+        let target = self
+            .chip_hits
+            .borrow()
+            .iter()
+            .map(|(i, _)| *i)
+            .filter(|&i| {
+                self.turns
+                    .get(i)
+                    .and_then(|t| t.answer.as_ref())
+                    .is_some_and(|a| !a.disagreements.is_empty())
+            })
+            .max()
+            .or_else(|| {
+                self.turns.iter().rposition(|t| {
+                    t.answer
+                        .as_ref()
+                        .is_some_and(|a| !a.disagreements.is_empty())
+                })
+            });
+        if let Some(idx) = target {
+            let open = !self.turns[idx].expanded;
+            self.turns[idx].expanded = open;
+            self.mo.expand_from = self.expand_at(now_ms);
+            self.mo.expand_to = if open { 1.0 } else { 0.0 };
+            self.mo.expand_start = Some(now_ms);
+            self.expanded = open;
         }
     }
 
@@ -1765,10 +1847,8 @@ impl App {
                 }
             }
         };
-        // Follow the new answer unless the reader is somewhere else: on an earlier
-        // turn, or scrolled up in this one. Then stay put and show a "new" hint.
-        let reading_elsewhere = self.view_back > 0
-            || (self.current_answer().is_some() && self.scroll_pos() < self.ui.get().max_scroll());
+        // Follow the new answer unless the reader scrolled up (`!follow`).
+        let reading_elsewhere = !self.follow;
         let last_idx = self.turns.len().saturating_sub(1);
         let refresh = self
             .turns
@@ -1795,6 +1875,9 @@ impl App {
             if disagreement_count > 0 {
                 self.mo.chip_start = Some(now_ms);
             }
+            if reading_elsewhere && !refresh {
+                self.new_below = true;
+            }
             return;
         }
         match self.turns.last_mut() {
@@ -1802,14 +1885,11 @@ impl App {
             // Already loaded from history: refresh it, no duplicate turn.
             Some(t) if refresh => t.answer = Some(doc),
             _ => {
-                if reading_elsewhere {
-                    // A turn was added after the one being read: keep reading it.
-                    self.view_back += 1;
-                }
                 self.turns.push(Turn {
                     prompt: doc.prompt.clone(),
                     answer: Some(doc),
                     sent_ms: ts_ms,
+                    expanded: false,
                 });
             }
         }
@@ -1819,18 +1899,14 @@ impl App {
             .and_then(|t| t.answer.as_ref())
             .map_or(0, |a| a.markdown.chars().count());
         if reading_elsewhere {
-            // No reveal and no jump: it plays out of sight.
+            // No reveal and no jump: it plays out of sight and lights the pill.
             self.reveal_start_ms = None;
             self.new_below = !refresh;
         } else {
-            self.view_back = 0;
             self.reveal_start_ms = Some(now_ms);
             self.reveal_skipped = false;
-            if !refresh {
-                self.scroll = 0;
-            }
+            self.scroll = usize::MAX;
             self.new_below = false;
-            self.set_expanded(false, now_ms);
         }
         if disagreement_count > 0 {
             self.mo.chip_start = Some(now_ms);
@@ -1872,31 +1948,7 @@ impl App {
     }
     /// The latest answer (`None` while the newest prompt is still unanswered).
     pub fn current_answer(&self) -> Option<&AnswerDoc> {
-        self.viewed_turn().and_then(|t| t.answer.as_ref())
-    }
-    /// The turn the thread is showing (the newest unless the user went back).
-    pub fn viewed_turn(&self) -> Option<&Turn> {
-        let n = self.turns.len();
-        n.checked_sub(1 + self.view_back.min(n.saturating_sub(1)))
-            .and_then(|i| self.turns.get(i))
-    }
-    /// 1-based position of the shown turn and the turn count.
-    pub fn viewed_position(&self) -> (usize, usize) {
-        let n = self.turns.len();
-        (n.saturating_sub(self.view_back.min(n.saturating_sub(1))), n)
-    }
-    /// Show an older (`true`) or newer turn of the chat.
-    pub fn step_turn(&mut self, older: bool) {
-        let max = self.turns.len().saturating_sub(1);
-        self.view_back = if older {
-            (self.view_back + 1).min(max)
-        } else {
-            self.view_back.saturating_sub(1)
-        };
-        self.scroll = 0;
-        if self.view_back == 0 {
-            self.new_below = false;
-        }
+        self.turns.last().and_then(|t| t.answer.as_ref())
     }
     /// After a history-only attach: show the newest earlier answer (no reveal)
     /// unless the halves are busy with a newer prompt.
@@ -1923,30 +1975,26 @@ impl App {
                 prompt: doc.prompt.clone(),
                 sent_ms: doc.ts_ms,
                 answer: Some(doc),
+                expanded: false,
             });
         }
         if let Some(a) = self.turns.last().and_then(|t| t.answer.as_ref()) {
             self.answer_chars = a.markdown.chars().count();
         }
     }
-    /// Lines scrolled down from the top of the answer (`usize::MAX` = bottom;
+    /// Lines scrolled down over the stacked transcript (`usize::MAX` = bottom;
     /// the renderer clamps).
     pub fn scroll(&self) -> usize {
         self.scroll
     }
-    /// Disagreement panel open.
+    /// Disagreement panel open on the latest turn (or demo screen).
     pub fn expanded(&self) -> bool {
-        self.expanded
+        self.turns.last().is_some_and(|t| t.expanded) || self.expanded
     }
 
-    /// Characters of the current answer to show at `now_ms` (all of them when
+    /// Characters of the newest answer to show at `now_ms` (all of them when
     /// motion is off, after a keypress skip, or once the reveal has run).
     pub fn revealed_chars(&self, now_ms: u64) -> usize {
-        if self.view_back > 0 {
-            return self
-                .current_answer()
-                .map_or(0, |a| a.markdown.chars().count());
-        }
         let total = self.answer_chars;
         let Some(start) = self.reveal_start_ms else {
             return total;
@@ -1959,15 +2007,13 @@ impl App {
         (shown as usize).min(total)
     }
 
-    /// True while the answer is still being revealed.
+    /// True while the newest answer is still being revealed.
     pub fn reveal_in_progress(&self, now_ms: u64) -> bool {
-        self.view_back == 0
-            && self.current_answer().is_some()
-            && self.revealed_chars(now_ms) < self.answer_chars
+        self.current_answer().is_some() && self.revealed_chars(now_ms) < self.answer_chars
     }
 
     /// Brain tension: a live disagreement while Thinking, else a residual from
-    /// the delivered answer (higher while the disagreement panel is open).
+    /// the delivered answer (higher while any disagreement panel is open).
     pub fn tension(&self) -> f32 {
         if self.screen == Screen::Thinking
             && self
@@ -1984,7 +2030,8 @@ impl App {
                 .filter(|_| self.current_answer().is_some())
                 .map_or(0, |r| r.residual_disagreements() as usize),
         );
-        match (residual > 0, self.expanded) {
+        let any_expanded = self.turns.iter().any(|t| t.expanded) || self.expanded;
+        match (residual > 0, any_expanded) {
             (false, _) => 0.0,
             (true, false) => TENSION_RESIDUAL,
             (true, true) => TENSION_EXPANDED,
@@ -2005,8 +2052,6 @@ impl App {
         }
         self.screen = s;
         if s == Screen::Thinking {
-            // A new turn is starting: leave any earlier turn being read.
-            self.view_back = 0;
             self.new_below = false;
         }
         self.cortex_toggled = false;
@@ -2279,23 +2324,19 @@ mod tests {
         );
         assert_eq!(a.turns().len(), 1);
         assert_eq!(
-            a.viewed_turn().unwrap().prompt,
+            a.turns().last().unwrap().prompt,
             "In one short paragraph: a name?"
         );
     }
 
     #[test]
-    fn history_loads_oldest_first_dedupes_and_steps_back() {
+    fn history_loads_oldest_first_and_dedupes() {
         let dir = tempfile::tempdir().unwrap();
         let mut a = chat_app(dir.path());
         a.load_history(vec![doc("a1", 1, "q1"), doc("a2", 2, "q2")]);
         a.load_history(vec![doc("a2", 2, "q2")]);
         assert_eq!(a.turns().len(), 2);
-        assert_eq!(a.current_answer().unwrap().id, "a2");
-        a.on_key_at(key(KeyCode::Left), 0);
-        assert_eq!(a.current_answer().unwrap().id, "a1");
-        assert_eq!(a.viewed_position(), (1, 2));
-        a.on_key_at(key(KeyCode::Right), 0);
+        assert_eq!(a.turns()[0].answer.as_ref().unwrap().id, "a1");
         assert_eq!(a.current_answer().unwrap().id, "a2");
     }
 
@@ -2453,15 +2494,15 @@ mod tests {
         a.on_key_at(key(KeyCode::PageDown), 0);
         a.on_key_at(key(KeyCode::Down), 0);
         assert_eq!(a.scroll(), 0);
-        // A frame with 30 rows in a 12-row window.
+        // A frame with 30 rows in a 12-row window (auto-follow starts at max = 18).
         a.record_thread(Rect::new(0, 0, 40, 12), 30);
-        a.on_key_at(key(KeyCode::PageDown), 1000);
-        assert_eq!(a.scroll(), 11);
+        assert_eq!(a.scroll_pos(), 18, "auto-follow pins to bottom");
+        a.on_key_at(key(KeyCode::PageUp), 1000);
+        assert_eq!(a.scroll(), 7, "PgUp moves at once from the bottom");
         a.on_key_at(key(KeyCode::PageDown), 1010);
-        a.on_key_at(key(KeyCode::PageDown), 1020);
         assert_eq!(a.scroll(), 18, "stops at the last row");
         a.on_key_at(key(KeyCode::PageUp), 1030);
-        assert_eq!(a.scroll(), 7, "PgUp moves at once from the bottom");
+        assert_eq!(a.scroll(), 7);
         // Up/Down with text in the box do not scroll.
         type_str(&mut a, "x");
         a.on_key_at(key(KeyCode::Down), 0);
@@ -2490,20 +2531,19 @@ mod tests {
     }
 
     #[test]
-    fn unanswered_turn_scrolls_to_earlier_turn() {
+    fn unanswered_last_turn_stacks_cleanly_above_earlier_answer() {
         let dir = tempfile::tempdir().unwrap();
-        let mut a = unanswered_after_answered(dir.path());
+        let a = unanswered_after_answered(dir.path());
         assert_eq!(a.turns().len(), 2);
-        assert_eq!(a.viewed_position(), (2, 2));
         let text = draw_app(&a, 140, 40);
-        assert!(text.contains("No answer yet"), "{text}");
-        assert!(text.contains("for earlier"), "hint missing");
-        a.scroll_by(-3, 5000);
-        assert_eq!(a.viewed_position(), (1, 2), "PgUp/scroll steps back");
+        assert!(text.contains("Waiting for answer"), "{text}");
+        assert!(!text.contains("No answer yet"), "{text}");
+        assert!(!text.contains("turn 2 of 2"), "{text}");
+        assert!(!text.contains("for earlier"), "{text}");
     }
 
     #[test]
-    fn wheel_up_on_unanswered_turn_steps_back() {
+    fn wheel_up_scrolls_and_disables_follow() {
         let dir = tempfile::tempdir().unwrap();
         let mut a = unanswered_after_answered(dir.path());
         draw_app(&a, 140, 40);
@@ -2516,27 +2556,7 @@ mod tests {
             },
             5000,
         );
-        assert_eq!(a.viewed_position(), (1, 2));
-    }
-
-    #[test]
-    fn continuous_wheel_at_the_top_steps_to_the_earlier_turn() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut a = unanswered_after_answered(dir.path());
-        draw_app(&a, 140, 40);
-        let ev = MouseEvent {
-            kind: MouseEventKind::ScrollUp,
-            column: 10,
-            row: 10,
-            modifiers: KeyModifiers::NONE,
-        };
-        // Prime last_scroll_ms so the measured ticks are not a fresh scroll
-        // and the edge_since path is what steps to the earlier turn.
-        a.on_mouse(ev, 4960);
-        for i in 0..10u64 {
-            a.on_mouse(ev, 5000 + i * 50);
-        }
-        assert_eq!(a.viewed_position(), (1, 2));
+        assert_eq!(a.scroll(), 0);
     }
 
     fn send(a: &mut App, text: &str, now: u64) {

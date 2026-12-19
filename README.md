@@ -173,7 +173,7 @@ With chat on (`--watch`), the input box has focus.
 | `^w`, `Alt+Backspace` | Delete word |
 | `^k`, `^a`, `^e` | Kill to end of line, line start, line end |
 | `Up` / `Down` | Recall sent messages (on the first or last line) |
-| `PgUp` / `PgDn` | Scroll; past the end of an answer they step to the earlier or later turn |
+| `PgUp` / `PgDn` | Scroll through the continuous transcript |
 | `Tab` | Expand or collapse the disagreement split |
 | `^b` | Switch the brain between hero and compact |
 | `^p` | Peek into either half |
