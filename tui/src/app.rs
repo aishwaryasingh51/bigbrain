@@ -372,6 +372,8 @@ pub struct App {
     ui: Cell<UiLayout>,
     /// Time of the last scroll gesture (for turn stepping).
     last_scroll_ms: Option<u64>,
+    /// When the wheel first pushed against a scroll edge (and in which direction).
+    edge_since: Option<(bool, u64)>,
     /// A newer answer arrived while an older turn or scrolled-up text was on screen.
     new_below: bool,
     send_error: Option<String>,
@@ -424,6 +426,7 @@ impl App {
             help_open: false,
             ui: Cell::new(UiLayout::default()),
             last_scroll_ms: None,
+            edge_since: None,
             new_below: false,
             send_error: None,
             outbox: Vec::new(),
@@ -997,14 +1000,37 @@ impl App {
     /// against the top (bottom) steps to the previous (next) turn, but only for a
     /// fresh gesture, so a held key or a wheel fling stops at the edge.
     fn scroll_by(&mut self, delta: isize, now_ms: u64) {
+        self.scroll_gesture(delta, now_ms, false);
+    }
+
+    /// `wheel`: a stream of notches never leaves a quiet gap, so pushing against
+    /// the edge for a full gap counts as a fresh gesture too.
+    fn scroll_gesture(&mut self, delta: isize, now_ms: u64, wheel: bool) {
         let max = self.ui.get().max_scroll();
         let cur = self.scroll.min(max);
         // Only a transcript that was actually drawn can be stepped through.
         let shown = self.ui.get().thread_drawn;
-        let fresh = self
+        let mut fresh = self
             .last_scroll_ms
             .is_none_or(|t| now_ms.saturating_sub(t) >= TURN_STEP_GAP_MS);
         self.last_scroll_ms = Some(now_ms);
+        let up = delta < 0;
+        let at_edge = if up { cur == 0 } else { cur >= max };
+        if wheel && at_edge {
+            match self.edge_since {
+                Some((d, t)) if d == up => {
+                    if now_ms.saturating_sub(t) >= TURN_STEP_GAP_MS {
+                        fresh = true;
+                    }
+                }
+                _ => self.edge_since = Some((up, now_ms)),
+            }
+        } else {
+            self.edge_since = None;
+        }
+        if fresh {
+            self.edge_since = None;
+        }
         let step = delta.unsigned_abs();
         if delta < 0 {
             if cur == 0 && fresh && shown && self.view_back + 1 < self.turns.len() {
@@ -1094,7 +1120,7 @@ impl App {
                     }
                 } else if !self.help_open {
                     let n = WHEEL_ROWS as isize;
-                    self.scroll_by(if up { -n } else { n }, now_ms);
+                    self.scroll_gesture(if up { -n } else { n }, now_ms, true);
                 }
             }
             MouseEventKind::Down(MouseButton::Left) => self.on_click(ev.column, ev.row, now_ms),
@@ -1743,11 +1769,34 @@ impl App {
         // turn, or scrolled up in this one. Then stay put and show a "new" hint.
         let reading_elsewhere = self.view_back > 0
             || (self.current_answer().is_some() && self.scroll_pos() < self.ui.get().max_scroll());
+        let last_idx = self.turns.len().saturating_sub(1);
         let refresh = self
             .turns
             .last()
             .and_then(|t| t.answer.as_ref())
             .is_some_and(|a| a.id == doc.id);
+        let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        let wanted = norm(&doc.prompt);
+        let target = if refresh {
+            Some(last_idx)
+        } else {
+            let by_prompt = (!wanted.is_empty())
+                .then(|| {
+                    self.turns
+                        .iter()
+                        .position(|t| t.answer.is_none() && norm(&t.prompt) == wanted)
+                })
+                .flatten();
+            by_prompt.or_else(|| self.turns.iter().position(|t| t.answer.is_none()))
+        };
+        if let Some(idx) = target.filter(|&i| i != last_idx) {
+            // An earlier unanswered turn: fill it quietly, the view stays put.
+            self.turns[idx].answer = Some(doc);
+            if disagreement_count > 0 {
+                self.mo.chip_start = Some(now_ms);
+            }
+            return;
+        }
         match self.turns.last_mut() {
             Some(t) if t.answer.is_none() => t.answer = Some(doc),
             // Already loaded from history: refresh it, no duplicate turn.
@@ -2417,6 +2466,140 @@ mod tests {
         type_str(&mut a, "x");
         a.on_key_at(key(KeyCode::Down), 0);
         assert_eq!(a.scroll(), 7);
+    }
+
+    fn unanswered_after_answered(dir: &std::path::Path) -> App {
+        save(dir, "a1", "earlier answer", 0);
+        let mut a = chat_app(dir);
+        a.on_telemetry_at(&envl(1, ready("a1", 0)), 1);
+        type_str(&mut a, "next");
+        a.on_key_at(key(KeyCode::Enter), 2);
+        a.screen = Screen::Answering;
+        a
+    }
+
+    fn draw_app(a: &App, w: u16, h: u16) -> String {
+        let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+        t.draw(|f| crate::ui::draw(f, a)).unwrap();
+        t.backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect()
+    }
+
+    #[test]
+    fn unanswered_turn_scrolls_to_earlier_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = unanswered_after_answered(dir.path());
+        assert_eq!(a.turns().len(), 2);
+        assert_eq!(a.viewed_position(), (2, 2));
+        let text = draw_app(&a, 140, 40);
+        assert!(text.contains("No answer yet"), "{text}");
+        assert!(text.contains("for earlier"), "hint missing");
+        a.scroll_by(-3, 5000);
+        assert_eq!(a.viewed_position(), (1, 2), "PgUp/scroll steps back");
+    }
+
+    #[test]
+    fn wheel_up_on_unanswered_turn_steps_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = unanswered_after_answered(dir.path());
+        draw_app(&a, 140, 40);
+        a.on_mouse(
+            MouseEvent {
+                kind: MouseEventKind::ScrollUp,
+                column: 10,
+                row: 10,
+                modifiers: KeyModifiers::NONE,
+            },
+            5000,
+        );
+        assert_eq!(a.viewed_position(), (1, 2));
+    }
+
+    #[test]
+    fn continuous_wheel_at_the_top_steps_to_the_earlier_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = unanswered_after_answered(dir.path());
+        draw_app(&a, 140, 40);
+        let ev = MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: 10,
+            row: 10,
+            modifiers: KeyModifiers::NONE,
+        };
+        for i in 0..10u64 {
+            a.on_mouse(ev, 5000 + i * 50);
+        }
+        assert_eq!(a.viewed_position(), (1, 2));
+    }
+
+    fn send(a: &mut App, text: &str, now: u64) {
+        a.send_message(text.to_string(), false, now);
+    }
+
+    fn save_for(dir: &std::path::Path, id: &str, prompt: &str) {
+        let doc = AnswerDoc {
+            id: id.into(),
+            ts_ms: 1,
+            prompt: prompt.into(),
+            markdown: format!("answer {id}"),
+            disagreements: vec![],
+        };
+        save_answer(dir, "s1", &doc).unwrap();
+    }
+
+    #[test]
+    fn answers_match_their_turn_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        save_for(dir.path(), "a1", "one");
+        save_for(dir.path(), "a2", "two");
+        let mut a = chat_app(dir.path());
+        send(&mut a, "one", 1);
+        send(&mut a, "two", 2);
+        a.on_telemetry_at(&envl(3, ready("a1", 0)), 3);
+        a.on_telemetry_at(&envl(4, ready("a2", 0)), 4);
+        assert_eq!(a.turns().len(), 2);
+        assert_eq!(a.turns()[0].answer.as_ref().unwrap().id, "a1");
+        assert_eq!(a.turns()[1].answer.as_ref().unwrap().id, "a2");
+    }
+
+    #[test]
+    fn answers_match_their_turn_out_of_order() {
+        let dir = tempfile::tempdir().unwrap();
+        save_for(dir.path(), "a1", "one");
+        save_for(dir.path(), "a2", "two");
+        let mut a = chat_app(dir.path());
+        send(&mut a, "one", 1);
+        send(&mut a, "two", 2);
+        a.on_telemetry_at(&envl(3, ready("a2", 0)), 3);
+        a.on_telemetry_at(&envl(4, ready("a1", 0)), 4);
+        assert_eq!(a.turns().len(), 2);
+        assert_eq!(a.turns()[0].answer.as_ref().unwrap().id, "a1");
+        assert_eq!(a.turns()[1].answer.as_ref().unwrap().id, "a2");
+    }
+
+    #[test]
+    fn answer_without_prompt_goes_to_oldest_unanswered_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        save_for(dir.path(), "a1", "");
+        let mut a = chat_app(dir.path());
+        send(&mut a, "one", 1);
+        send(&mut a, "two", 2);
+        a.on_telemetry_at(&envl(3, ready("a1", 0)), 3);
+        assert_eq!(a.turns()[0].answer.as_ref().unwrap().id, "a1");
+        assert!(a.turns()[1].answer.is_none());
+    }
+
+    #[test]
+    fn unanswered_turn_draws_at_tiny_sizes() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = unanswered_after_answered(dir.path());
+        for (w, h) in [(0, 0), (1, 1), (20, 5)] {
+            draw_app(&a, w, h);
+        }
     }
 
     #[test]
