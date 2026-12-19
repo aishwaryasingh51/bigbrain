@@ -10,7 +10,7 @@ The Big Brain chat box should do what the Claude Code and agy chat boxes do: pas
 
 **A. Image paste**
 1. Ctrl+V in the chat box reads the clipboard image. macOS: osascript `«class PNGf»`, falling back to TIFF, converted with `sips -s format png`. Linux: `wl-paste` or `xclip` if present.
-2. The image is always saved as PNG in a per-session temp folder under the TUI spool, and the folder is removed on exit. Claude models reject BMP, TIFF and HEIC, so nothing else is ever sent.
+2. The image is always saved as PNG in a per-session temp folder under the TUI spool, and the folder is NOT deleted on a plain detach (q/^q), because the Claude and agy panes may still read the PNG. It is deleted when the pair is stopped, and spool image folders older than 24 hours are pruned on TUI startup. Claude models reject BMP, TIFF and HEIC, so nothing else is ever sent.
 3. The input shows a chip `[Image #N]`. On send, each chip becomes the absolute file path in the message text. Both Claude Code and agy read image paths with their file tools.
 4. If the clipboard holds no image, Ctrl+V changes nothing except a one-line notice. Plain text paste (bracketed paste) behaves as today.
 
@@ -20,7 +20,7 @@ The Big Brain chat box should do what the Claude Code and agy chat boxes do: pas
 
 **C. Slash commands**
 7. `/` at the start of the input opens a filtered menu (Up/Down, Enter or Tab picks, Esc closes).
-8. Three groups. TUI-local: `/help`, `/clear` (clears the transcript view only), `/quit`. Shared, sent to both halves: `/compact`, `/clear`, `/model`, and `/usage` (sent as `/quota` to agy). Half-specific: `/opus <cmd>` or `/neon <cmd>` sends only to that half (Claude: `/effort`, `/cost`, `/context`; agy: `/quota`, `/credits`).
+8. Three groups. TUI-local: `/help`, `/cls` (clears the transcript view only), `/quit`. Shared, sent to both halves: `/compact`, `/clear` (clears both halves AND the view), `/model`, and `/usage` (sent as `/quota` to agy). `/clear` and `/compact` must be confirmed working on agy 1.5.32 before they are routed to agy; until then they go to Claude only and a notice says agy was skipped. Half-specific: `/opus <cmd>` or `/neon <cmd>` sends only to that half (Claude: `/effort`, `/cost`, `/context`; agy: `/quota`, `/credits`).
 9. Nothing is blindly broadcast. An unknown command shows a notice and sends nothing.
 
 **D. @ mentions**
@@ -46,7 +46,7 @@ The Big Brain chat box should do what the Claude Code and agy chat boxes do: pas
 
 - Clipboard tool missing, command fails or times out: notice, no crash, no chip.
 - Huge image: still saved and chipped; no size limit beyond disk.
-- Deleting a chip removes its file reference; the file goes at exit.
+- Deleting a chip removes its file reference; the file goes when the pair is stopped (or by the 24h prune).
 - Chip text typed by hand is plain text, not a chip.
 - Esc twice with nothing running does only what Esc does today (blur).
 - Queue survives a screen change; it is cleared if a half goes offline, with a notice.
@@ -62,7 +62,7 @@ The Big Brain chat box should do what the Claude Code and agy chat boxes do: pas
 
 ## Owner split
 
-- **Neon:** brain-view polish (`tui/src/brain/*`, item 18), compact wings in `ui/answering.rs` (19), the agy helium fix (20), image paste and drag-drop path handling (1–6).
+- **Neon:** brain-view polish (`tui/src/brain/*`, item 18), compact wings in `ui/answering.rs` (19), the agy helium fix (20), image paste and drag-drop path handling (1–6). Image and chip helpers live in `tui/src/attachments.rs`.
 - **Opus:** slash router (7–9), `@` picker (10–11), interrupt and queue (12–14), copy (15), transcript, markdown and chat box polish (16–17).
 - Each half works in its own git worktree with its own `CARGO_TARGET_DIR`, then merges into main after cross-review. Shared files (`app.rs`, `input.rs`): keep edits small and rebase often.
 
