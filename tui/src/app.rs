@@ -342,6 +342,8 @@ pub struct App {
     input_note: Option<&'static str>,
     /// Counter for `[Image #N]` attachment chips.
     next_image_seq: usize,
+    /// Queued background clipboard/image-conversion jobs.
+    attachment_jobs: Vec<crate::attachments::AttachmentJob>,
     /// `?` help overlay open.
     help_open: bool,
     /// Where things were drawn last frame (see [`UiLayout`]).
@@ -394,6 +396,7 @@ impl App {
             input_focused: false,
             input_note: None,
             next_image_seq: 1,
+            attachment_jobs: Vec::new(),
             help_open: false,
             ui: Cell::new(UiLayout::default()),
             last_scroll_ms: None,
@@ -1107,24 +1110,30 @@ impl App {
         self.send_error = None;
         if let Some(paths) = crate::attachments::parse_dropped_paths(text) {
             let dir = self.paste_dir();
-            let mut failed_conv = false;
+            if paths
+                .iter()
+                .any(|p| crate::attachments::needs_png_conversion(p))
+            {
+                let start_seq = self.next_image_seq;
+                let img_count = paths
+                    .iter()
+                    .filter(|p| crate::attachments::is_image_ext(p))
+                    .count();
+                self.next_image_seq += img_count;
+                self.attachment_jobs
+                    .push(crate::attachments::AttachmentJob::DropBatch {
+                        dir,
+                        start_seq,
+                        paths,
+                    });
+                self.input_note = Some("converting image…");
+                return;
+            }
             let mut trimmed = false;
             for path in paths {
                 let is_img = crate::attachments::is_image_ext(&path);
-                let final_path = if crate::attachments::needs_png_conversion(&path) {
-                    match crate::attachments::convert_to_png(&path, &dir, self.next_image_seq) {
-                        Ok(png) => png,
-                        Err(_) => {
-                            failed_conv = true;
-                            continue;
-                        }
-                    }
-                } else {
-                    path
-                };
-                let label =
-                    crate::attachments::chip_label(&final_path, is_img, self.next_image_seq);
-                if self.input.insert_chip(&label, final_path, is_img) {
+                let label = crate::attachments::chip_label(&path, is_img, self.next_image_seq);
+                if self.input.insert_chip(&label, path, is_img) {
                     if is_img {
                         self.next_image_seq += 1;
                     }
@@ -1132,13 +1141,7 @@ impl App {
                     trimmed = true;
                 }
             }
-            self.input_note = if trimmed {
-                Some("limit reached")
-            } else if failed_conv {
-                Some("image conversion failed")
-            } else {
-                None
-            };
+            self.input_note = trimmed.then_some("limit reached");
             return;
         }
         self.input_note = self
@@ -1154,27 +1157,58 @@ impl App {
         }
     }
 
-    /// `Ctrl+V`: read a clipboard image, save as PNG, and insert an `[Image #N]` chip.
+    /// `Ctrl+V`: queue a background clipboard image read so the UI thread never blocks.
     fn paste_image(&mut self) {
         let dir = self.paste_dir();
-        match crate::attachments::save_clipboard_image(&dir, self.next_image_seq) {
-            Ok(path) => {
-                let label = crate::attachments::chip_label(&path, true, self.next_image_seq);
-                if self.input.insert_chip(&label, path, true) {
-                    self.next_image_seq += 1;
+        let seq = self.next_image_seq;
+        self.next_image_seq += 1;
+        self.attachment_jobs
+            .push(crate::attachments::AttachmentJob::Clipboard { dir, seq });
+        self.input_note = Some("reading clipboard…");
+    }
+
+    /// Take queued background attachment jobs (called by the event loop).
+    pub fn take_attachment_jobs(&mut self) -> Vec<crate::attachments::AttachmentJob> {
+        std::mem::take(&mut self.attachment_jobs)
+    }
+
+    /// Apply a finished background attachment job to the input box.
+    pub fn on_attachment_result(&mut self, res: crate::attachments::AttachmentResult) {
+        use crate::attachments::{AttachmentResult, chip_label};
+        match res {
+            AttachmentResult::Clipboard(Ok(item)) => {
+                let label = chip_label(&item.path, item.is_image, item.seq);
+                if self.input.insert_chip(&label, item.path, item.is_image) {
                     self.send_error = None;
+                    self.input_note = None;
                 } else {
                     self.input_note = Some("limit reached");
                 }
             }
-            Err(e) if e.contains("timed out") => {
+            AttachmentResult::Clipboard(Err(e)) if e.contains("timed out") => {
                 self.input_note = Some("clipboard timed out");
             }
-            Err(e) if e.contains("not found") => {
+            AttachmentResult::Clipboard(Err(e)) if e.contains("not found") => {
                 self.input_note = Some("clipboard tool not found");
             }
-            Err(_) => {
+            AttachmentResult::Clipboard(Err(_)) => {
                 self.input_note = Some("no image on clipboard");
+            }
+            AttachmentResult::DropBatch { items, failed_conv } => {
+                let mut trimmed = false;
+                for item in items {
+                    let label = chip_label(&item.path, item.is_image, item.seq);
+                    if !self.input.insert_chip(&label, item.path, item.is_image) {
+                        trimmed = true;
+                    }
+                }
+                self.input_note = if trimmed {
+                    Some("limit reached")
+                } else if failed_conv {
+                    Some("image conversion failed")
+                } else {
+                    None
+                };
             }
         }
     }
@@ -2596,5 +2630,24 @@ mod tests {
 
         a.on_key_at(key(KeyCode::Esc), 250);
         assert!(!a.peek.open);
+    }
+
+    #[test]
+    fn async_attachment_result_inserts_chips_and_clears_note() {
+        use crate::attachments::{AttachedItem, AttachmentResult};
+        let mut a = live_app(Screen::Idle);
+        a.on_key_at(key(KeyCode::Char('i')), 10);
+        a.on_key_at(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL), 20);
+        assert_eq!(a.input_note(), Some("reading clipboard…"));
+        assert_eq!(a.take_attachment_jobs().len(), 1);
+
+        a.on_attachment_result(AttachmentResult::Clipboard(Ok(AttachedItem {
+            path: PathBuf::from("/tmp/paste-1.png"),
+            is_image: true,
+            seq: 1,
+        })));
+        assert_eq!(a.input_note(), None);
+        assert_eq!(a.input_buf().chips().len(), 1);
+        assert_eq!(a.input_buf().expand_chips().trim(), "/tmp/paste-1.png");
     }
 }

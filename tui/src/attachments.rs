@@ -25,6 +25,83 @@ pub struct Attachment {
     pub is_image: bool,
 }
 
+/// Background job for clipboard image paste or drag-drop batch with conversion.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AttachmentJob {
+    Clipboard {
+        dir: PathBuf,
+        seq: usize,
+    },
+    DropBatch {
+        dir: PathBuf,
+        start_seq: usize,
+        paths: Vec<PathBuf>,
+    },
+}
+
+/// One resolved attachment ready to be inserted into `InputBuf`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttachedItem {
+    pub path: PathBuf,
+    pub is_image: bool,
+    pub seq: usize,
+}
+
+/// Result of a background [`AttachmentJob`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AttachmentResult {
+    Clipboard(Result<AttachedItem, String>),
+    DropBatch {
+        items: Vec<AttachedItem>,
+        failed_conv: bool,
+    },
+}
+
+/// Execute a background attachment job off the UI thread.
+pub fn run_attachment_job(job: AttachmentJob) -> AttachmentResult {
+    match job {
+        AttachmentJob::Clipboard { dir, seq } => {
+            AttachmentResult::Clipboard(save_clipboard_image(&dir, seq).map(|path| AttachedItem {
+                path,
+                is_image: true,
+                seq,
+            }))
+        }
+        AttachmentJob::DropBatch {
+            dir,
+            start_seq,
+            paths,
+        } => {
+            let mut items = Vec::with_capacity(paths.len());
+            let mut seq = start_seq;
+            let mut failed_conv = false;
+            for path in paths {
+                let is_image = is_image_ext(&path);
+                let final_path = if needs_png_conversion(&path) {
+                    match convert_to_png(&path, &dir, seq) {
+                        Ok(png) => png,
+                        Err(_) => {
+                            failed_conv = true;
+                            continue;
+                        }
+                    }
+                } else {
+                    path
+                };
+                items.push(AttachedItem {
+                    path: final_path,
+                    is_image,
+                    seq,
+                });
+                if is_image {
+                    seq += 1;
+                }
+            }
+            AttachmentResult::DropBatch { items, failed_conv }
+        }
+    }
+}
+
 /// A real chip inside [`crate::input::InputBuf`]: char range `[start, end)`.
 ///
 /// Hand-typed text like `[Image #1]` has no `ChipSpan`, so it is never treated
@@ -37,7 +114,20 @@ pub struct ChipSpan {
     pub is_image: bool,
 }
 
+/// FNV-1a 32-bit hash for deterministic collision-free session directory suffixes.
+fn fnv1a_32(bytes: &[u8]) -> u32 {
+    let mut hash: u32 = 0x811c_9dc5;
+    for &b in bytes {
+        hash ^= u32::from(b);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    hash
+}
+
 fn safe_session(session: &str) -> String {
+    if session.is_empty() {
+        return "default".to_string();
+    }
     let s: String = session
         .chars()
         .map(|c| {
@@ -48,11 +138,28 @@ fn safe_session(session: &str) -> String {
             }
         })
         .collect();
-    if s.is_empty() {
-        "default".to_string()
-    } else {
-        s
+    let hash = fnv1a_32(session.as_bytes());
+    format!("{s}-{hash:08x}")
+}
+
+/// Update a `.touch` stamp file inside `dir` so recent activity is visible.
+fn touch_paste_dir(dir: &Path) {
+    let _ = fs::write(dir.join(".touch"), b"");
+}
+
+/// Newest modification time across `dir` itself and all entries directly inside it.
+fn newest_mtime(dir: &Path) -> Option<SystemTime> {
+    let mut newest = fs::metadata(dir).ok()?.modified().ok()?;
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            if let Ok(m) = entry.metadata().and_then(|meta| meta.modified())
+                && m > newest
+            {
+                newest = m;
+            }
+        }
     }
+    Some(newest)
 }
 
 /// Root folder holding per-session paste directories.
@@ -71,26 +178,35 @@ pub fn remove_session_pastes(spool_dir: &Path, session: &str) {
     let _ = fs::remove_dir_all(dir);
 }
 
-/// Remove any paste session directory whose modification time is older than `max_age`.
-pub fn prune_stale_pastes(spool_dir: &Path, max_age: Duration) {
-    prune_stale_pastes_at(spool_dir, max_age, SystemTime::now());
+/// Remove any paste session directory whose newest activity is older than `max_age`.
+/// Skips `active_session` (if provided) so a live >24h pair is never pruned.
+pub fn prune_stale_pastes(spool_dir: &Path, max_age: Duration, active_session: Option<&str>) {
+    prune_stale_pastes_at(spool_dir, max_age, SystemTime::now(), active_session);
 }
 
 /// [`prune_stale_pastes`] with an explicit clock (for tests).
-pub fn prune_stale_pastes_at(spool_dir: &Path, max_age: Duration, now: SystemTime) {
+pub fn prune_stale_pastes_at(
+    spool_dir: &Path,
+    max_age: Duration,
+    now: SystemTime,
+    active_session: Option<&str>,
+) {
     let root = pastes_root(spool_dir);
     let Ok(entries) = fs::read_dir(&root) else {
         return;
     };
+    let active_dir = active_session.map(safe_session);
     for entry in entries.flatten() {
         let path = entry.path();
         if !path.is_dir() {
             continue;
         }
-        let Ok(meta) = entry.metadata() else {
+        if let Some(active) = active_dir.as_deref()
+            && entry.file_name().to_str() == Some(active)
+        {
             continue;
-        };
-        let Ok(modified) = meta.modified() else {
+        }
+        let Some(modified) = newest_mtime(&path) else {
             continue;
         };
         let age = now.duration_since(modified).unwrap_or(Duration::ZERO);
@@ -187,6 +303,7 @@ pub fn convert_to_png(src: &Path, dir: &Path, seq: usize) -> Result<PathBuf, Str
     let dest = dir.join(format!("image-{seq}.png"));
     let ok = run_convert_cmd(src, &dest)?;
     if ok && non_empty_file(&dest) {
+        touch_paste_dir(dir);
         Ok(dest)
     } else {
         let _ = fs::remove_file(&dest);
@@ -225,6 +342,7 @@ pub fn save_clipboard_image(dir: &Path, seq: usize) -> Result<PathBuf, String> {
     let dest = dir.join(format!("paste-{seq}.png"));
     let res = save_clipboard_image_to(&dest, dir, seq);
     if res.is_ok() && non_empty_file(&dest) {
+        touch_paste_dir(dir);
         Ok(dest)
     } else {
         let _ = fs::remove_file(&dest);
@@ -528,23 +646,37 @@ mod tests {
     }
 
     #[test]
+    fn safe_session_hash_avoids_collisions() {
+        assert_ne!(safe_session("a/b"), safe_session("a_b"));
+        assert_eq!(safe_session("a/b"), safe_session("a/b"));
+        assert_eq!(safe_session(""), "default");
+    }
+
+    #[test]
     fn prune_stale_pastes_removes_only_old_dirs() {
         let spool = tempfile::tempdir().unwrap();
         let root = pastes_root(spool.path());
         let old_dir = root.join("old-session");
-        let new_dir = root.join("new-session");
+        let active_dir = root.join(safe_session("live-session"));
+        let fresh_file_dir = root.join("old-dir-fresh-file");
         fs::create_dir_all(&old_dir).unwrap();
-        fs::create_dir_all(&new_dir).unwrap();
+        fs::create_dir_all(&active_dir).unwrap();
+        fs::create_dir_all(&fresh_file_dir).unwrap();
 
-        // Advance `now` by 25h so anything written now looks 25h old, except
-        // we verify with a 0-second threshold vs a huge threshold.
+        // Advance `now` by 25h so old_dir looks stale, while active_dir is skipped.
         let future = SystemTime::now() + Duration::from_secs(25 * 3600);
-        prune_stale_pastes_at(spool.path(), STALE_PASTE_AGE, future);
+        prune_stale_pastes_at(spool.path(), STALE_PASTE_AGE, future, Some("live-session"));
         assert!(!old_dir.exists());
-        assert!(!new_dir.exists());
+        assert!(active_dir.exists());
 
-        fs::create_dir_all(&new_dir).unwrap();
-        prune_stale_pastes_at(spool.path(), STALE_PASTE_AGE, SystemTime::now());
-        assert!(new_dir.exists());
+        // A dir with an old directory mtime but a fresh file inside must NOT be pruned.
+        fs::create_dir_all(&fresh_file_dir).unwrap();
+        fs::write(fresh_file_dir.join("recent.png"), b"png").unwrap();
+        let _ = Command::new("touch")
+            .args(["-t", "202001010000"])
+            .arg(&fresh_file_dir)
+            .status();
+        prune_stale_pastes_at(spool.path(), STALE_PASTE_AGE, SystemTime::now(), None);
+        assert!(fresh_file_dir.exists());
     }
 }

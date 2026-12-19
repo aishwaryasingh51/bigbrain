@@ -371,6 +371,7 @@ fn main() -> io::Result<()> {
         bigbrain_tui::attachments::prune_stale_pastes(
             &telemetry::spool_dir(),
             bigbrain_tui::attachments::STALE_PASTE_AGE,
+            Some(session),
         );
         let transcript = if cli.no_claude_transcript {
             None
@@ -461,6 +462,8 @@ enum Msg {
     Approval(approval::ApprovalResult),
     /// A background peek job (pane read or Herdr focus) finished.
     Peek(peek::PeekResult),
+    /// A background clipboard paste or image conversion finished.
+    Attachment(bigbrain_tui::attachments::AttachmentResult),
     /// The terminal input stream ended.
     InputClosed,
 }
@@ -542,6 +545,24 @@ fn spawn_peek_jobs(app: &mut App, tx: &mpsc::Sender<Msg>, hc: &Option<Arc<RealHc
         if spawned.is_err() {
             let res = demo_peek_result(&job, "cannot start peek worker");
             app.on_peek_result(res, telemetry::now_ms());
+        }
+    }
+}
+
+/// Run queued clipboard/image-conversion work on short-lived worker threads.
+fn spawn_attachment_jobs(app: &mut App, tx: &mpsc::Sender<Msg>) {
+    for job in app.take_attachment_jobs() {
+        let tx = tx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("bigbrain-attach".into())
+            .spawn(move || {
+                let res = bigbrain_tui::attachments::run_attachment_job(job);
+                let _ = tx.send(Msg::Attachment(res));
+            });
+        if spawned.is_err() {
+            app.on_attachment_result(bigbrain_tui::attachments::AttachmentResult::Clipboard(Err(
+                "cannot start worker".into(),
+            )));
         }
     }
 }
@@ -661,11 +682,13 @@ fn event_loop(
                 Msg::Sent(res) => app.on_send_result(res, telemetry::now_ms()),
                 Msg::Approval(res) => app.on_approval_result(res, telemetry::now_ms()),
                 Msg::Peek(res) => app.on_peek_result(res, telemetry::now_ms()),
+                Msg::Attachment(res) => app.on_attachment_result(res),
                 Msg::InputClosed => app.request_exit(ExitMode::Detach, true, Instant::now()),
             }
         }
         spawn_sends(app, &tx);
         spawn_approval_jobs(app, &tx, &hc);
+        spawn_attachment_jobs(app, &tx);
         app.poll_peek(telemetry::now_ms());
         spawn_peek_jobs(app, &tx, &hc);
         if live {

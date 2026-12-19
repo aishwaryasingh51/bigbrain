@@ -31,6 +31,8 @@ pub struct InputBuf {
     browse: Option<usize>,
     /// What was being typed before recall started.
     draft: String,
+    /// Real attachment chips saved alongside `draft`.
+    draft_chips: Vec<ChipSpan>,
     /// `draft` holds the user's own text and has not been given back yet
     /// (it survives editing a recalled entry and recalling again).
     draft_kept: bool,
@@ -194,6 +196,7 @@ impl InputBuf {
         self.text.clear();
         self.cursor = 0;
         self.chips.clear();
+        self.draft_chips.clear();
         self.draft_kept = false;
         self.edited();
     }
@@ -561,6 +564,7 @@ impl InputBuf {
             }
         }
         self.browse = None;
+        self.draft_chips.clear();
         self.draft_kept = false;
     }
 
@@ -576,6 +580,7 @@ impl InputBuf {
                 // Keep an earlier draft if an edited recalled entry is on screen.
                 if !self.draft_kept {
                     self.draft = self.text.clone();
+                    self.draft_chips = self.chips.clone();
                     self.draft_kept = true;
                 }
                 self.history.len() - 1
@@ -603,7 +608,9 @@ impl InputBuf {
             self.browse = None;
             self.draft_kept = false;
             let d = std::mem::take(&mut self.draft);
+            let chips = std::mem::take(&mut self.draft_chips);
             self.set(&d);
+            self.chips = chips;
         }
         true
     }
@@ -797,6 +804,22 @@ mod tests {
         b.insert_str("and [Image #1]");
         assert_eq!(b.as_str(), "see [Image #1] and [Image #1]");
         assert_eq!(b.expand_chips(), "see \"/tmp/my shot.png\" and [Image #1]");
+    }
+
+    #[test]
+    fn history_recall_preserves_draft_chips() {
+        let mut b = InputBuf::new();
+        b.remember("earlier message");
+        b.insert_str("look ");
+        assert!(b.insert_chip("[Image #1]", PathBuf::from("/tmp/shot.png"), true));
+        b.insert_str("please");
+        assert!(b.recall_older());
+        assert_eq!(b.as_str(), "earlier message");
+        assert!(b.chips().is_empty());
+        assert!(b.recall_newer());
+        assert_eq!(b.as_str(), "look [Image #1] please");
+        assert_eq!(b.chips().len(), 1);
+        assert_eq!(b.expand_chips(), "look /tmp/shot.png please");
     }
 
     #[test]
