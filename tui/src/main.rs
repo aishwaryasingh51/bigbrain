@@ -39,6 +39,25 @@ fn restore_terminal() {
     ratatui::restore();
 }
 
+/// Draw one frame wrapped in synchronized-update markers (DEC 2026) so the
+/// terminal presents it atomically. End is always queued and flushed, even if
+/// the draw fails, so a Begin is never left open.
+fn draw_synced<W: io::Write>(
+    term: &mut Terminal<CrosstermBackend<W>>,
+    f: impl FnOnce(&mut ratatui::Frame),
+) -> io::Result<()> {
+    use crossterm::terminal::EndSynchronizedUpdate;
+    use crossterm::{QueueableCommand, terminal::BeginSynchronizedUpdate};
+    term.backend_mut().queue(BeginSynchronizedUpdate)?;
+    let drawn = term.draw(f).map(|_| ());
+    let end = term
+        .backend_mut()
+        .queue(EndSynchronizedUpdate)
+        .map(|_| ())
+        .and_then(|_| io::Write::flush(term.backend_mut()));
+    drawn.and(end)
+}
+
 /// Only wheel turns and left clicks do anything; everything else (motion,
 /// drags, releases, other buttons) must not trigger a redraw.
 fn mouse_matters(kind: crossterm::event::MouseEventKind) -> bool {
@@ -648,7 +667,7 @@ fn event_loop(
         }
         let since = last_draw.map_or(Duration::MAX, |t| t.elapsed());
         if redraw_due(urgent, dirty, app.motion_live(), app.change_only(), since) {
-            term.draw(|f| ui::draw(f, app))?;
+            draw_synced(term, |f| ui::draw(f, app))?;
             app.after_draw();
             last_draw = Some(Instant::now());
             dirty = false;
@@ -737,6 +756,34 @@ fn event_loop(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn draw_synced_wraps_frame_in_sync_markers() {
+        #[derive(Clone, Default)]
+        struct Shared(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl io::Write for Shared {
+            fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let sink = Shared::default();
+        let backend = CrosstermBackend::new(sink.clone());
+        let mut term = Terminal::new(backend).unwrap();
+        draw_synced(&mut term, |f| {
+            f.render_widget(ratatui::widgets::Paragraph::new("hi"), f.area());
+        })
+        .unwrap();
+        let out = String::from_utf8_lossy(&sink.0.lock().unwrap()).to_string();
+        let b = out.find("\x1b[?2026h").expect("begin");
+        let e = out.rfind("\x1b[?2026l").expect("end");
+        assert!(b < e && out.contains("hi"));
+        assert!(out[..b].is_empty());
+        assert!(out.ends_with("\x1b[?2026l"));
+    }
+
     use super::*;
 
     #[test]
