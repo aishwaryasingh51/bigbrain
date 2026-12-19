@@ -227,13 +227,16 @@ fn paste_keeps_newlines_never_submits_and_reports_trimming() {
     assert_eq!(a.input().chars().count(), MAX_CHARS);
     assert!(a.input_note().is_some());
     let s = draw(&mut a, 100, 30);
-    assert!(s.contains("trimmed"), "{s}");
+    assert!(s.contains("cut at the character limit"), "{s}");
     assert!(s.contains(&format!("{MAX_CHARS}/{MAX_CHARS}")), "{s}");
-    // Blurred: a paste is ignored (it can never reach a shortcut).
+    // Blurred: a paste focuses the box (it can never reach a shortcut).
     a.on_key_at(key(KeyCode::Esc), 5000);
-    let before = a.input().to_string();
+    assert!(!a.input_focused());
     a.on_paste("qqq");
-    assert_eq!(a.input(), before);
+    assert!(a.input_focused());
+    // The warning outlives keystrokes.
+    a.on_key_at(key(KeyCode::Left), 5001);
+    assert!(a.input_note().is_some());
 }
 
 #[test]
@@ -292,13 +295,16 @@ fn clicking_the_box_focuses_and_places_the_cursor_by_column() {
 }
 
 #[test]
-fn clicking_elsewhere_blurs_the_input() {
+fn clicking_elsewhere_keeps_the_box_focused_in_a_chat() {
     let dir = tempfile::tempdir().unwrap();
     let mut a = chat_app(dir.path());
     draw(&mut a, 100, 30);
     assert!(a.input_focused());
     a.on_mouse(click(1, 1), 1);
-    assert!(!a.input_focused());
+    assert!(a.input_focused(), "only Esc leaves the box");
+    type_str(&mut a, "quick", 2);
+    assert_eq!(a.input(), "quick");
+    assert!(!a.quit);
 }
 
 #[test]
@@ -340,14 +346,8 @@ fn prompt_mark_and_you_label_have_one_cell_of_padding() {
     deliver(&mut a, dir.path(), "a1", "an answer", 1000);
     let s = draw(&mut a, 100, 30);
     // The chat box: border, one space, then the mark.
-    let box_line = s
-        .lines()
-        .find(|l| l.contains("Follow up or press"))
-        .unwrap();
-    assert!(
-        box_line.contains("│ ❯ Follow up or press"),
-        "box line: {box_line:?}"
-    );
+    let box_line = s.lines().find(|l| l.contains("Follow up")).unwrap();
+    assert!(box_line.contains("│ ❯ Follow up"), "box line: {box_line:?}");
     // The user bubble: border, one space, then "you".
     let you = s.lines().find(|l| l.contains("you  question a1")).unwrap();
     assert!(you.contains("│ you  question a1"), "bubble line: {you:?}");
@@ -621,9 +621,8 @@ fn clicks_never_leave_the_bar_armed_for_plain_letters() {
     a.on_mouse(click(chat.x + 3, chat.y + 1), 5100);
     assert!(a.input_focused());
     a.on_mouse(click(1, 1), 5200);
-    assert!(!a.input_focused());
     assert!(!a.approvals.bar_focused());
-    // A plain `a` or `d` now does nothing.
+    // A plain `a` or `d` now only types into the box.
     a.on_key_at(key(KeyCode::Char('a')), 6000);
     a.on_key_at(key(KeyCode::Char('d')), 6100);
     assert_eq!(act_jobs(&mut a), 0);

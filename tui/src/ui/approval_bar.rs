@@ -141,10 +141,13 @@ fn draw_buttons(
     for (act, label) in btns {
         let w = label.width() as u16;
         let hot = *act == BarAction::Approve && armed;
-        let style = if hot {
-            bold(Style::new().fg(fade(theme::BG)).bg(fade(theme::WARNING)))
-        } else {
-            Style::new().fg(fade(theme::TEXT)).bg(fade(theme::BORDER))
+        // Real button contrast: mint Approve, coral Deny, a muted Peek.
+        let pill = |bg: Color| bold(Style::new().fg(fade(theme::BG)).bg(fade(bg)));
+        let style = match act {
+            BarAction::Approve if hot => pill(theme::WARNING),
+            BarAction::Approve => pill(theme::MINT),
+            BarAction::Deny => pill(theme::CORAL),
+            BarAction::Peek => Style::new().fg(fade(theme::TEXT)).bg(fade(theme::BORDER)),
         };
         put(f.buffer_mut(), clip, x, y, label, style);
         let r = Rect::new(x, y, w, 1).intersection(clip);
@@ -408,6 +411,44 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn buttons_are_coloured_pills_not_plain_text() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        let a = app_with(Screen::Idle, "ls -la", false, false);
+        let mut term = Terminal::new(TestBackend::new(120, 36)).unwrap();
+        term.draw(|f| crate::ui::draw(f, &a)).unwrap();
+        let l = a.ui_layout().bar.expect("bar buttons are recorded");
+        let buf = term.backend().buffer();
+        let bg = |r: Rect| buf[(r.x + 1, r.y)].bg;
+        let (ap, de, pe) = (bg(l.approve), bg(l.deny), bg(l.peek));
+        assert_eq!(ap, theme::MINT);
+        assert_eq!(de, theme::CORAL);
+        assert!(ap != de && de != pe && ap != pe);
+    }
+
+    #[test]
+    fn the_wing_does_not_repeat_the_command_while_the_bar_shows_it() {
+        let mut r = crate::telemetry::reducer::Reducer::new();
+        r.apply(&crate::telemetry::Envelope {
+            ts_ms: 1,
+            event: Event::ApprovalNeeded {
+                half: Half::Opus,
+                cmd: "rm -rf node_modules".into(),
+            },
+        });
+        let mut a = App::new(Screen::Idle, 1.0, false, false, ColorTier::TrueColor).with_live(r);
+        a.approvals.on_event(
+            &Event::ApprovalNeeded {
+                half: Half::Opus,
+                cmd: "rm -rf node_modules".into(),
+            },
+            1000,
+        );
+        let (l1, _) = a.live_wing(Half::Opus).unwrap();
+        assert!(l1.ends_with("needs approval"), "{l1}");
     }
 
     #[test]

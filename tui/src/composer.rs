@@ -60,6 +60,8 @@ type MentionCache = (String, usize, bool, Vec<String>);
 pub struct Composer {
     /// Messages waiting for both halves to go idle.
     pub queue: Vec<String>,
+    /// Stop was pressed: the queue holds until the user sends or resumes it.
+    pub paused: bool,
     last_esc: Option<Instant>,
     /// Highlighted popup row.
     pub sel: usize,
@@ -89,6 +91,14 @@ impl Composer {
 
     pub fn set_notice(&mut self, text: impl Into<String>, now_ms: u64) {
         self.notice = Some((text.into(), now_ms));
+    }
+
+    /// A notice that lasts only `ms` (shorter than [`NOTICE_MS`]).
+    pub fn set_brief_notice(&mut self, text: impl Into<String>, now_ms: u64, ms: u64) {
+        self.notice = Some((
+            text.into(),
+            now_ms.saturating_sub(NOTICE_MS.saturating_sub(ms)),
+        ));
     }
 
     pub fn notice(&self, now_ms: u64) -> Option<&str> {
@@ -165,6 +175,25 @@ impl Composer {
             items,
             from,
         })
+    }
+
+    /// What to say for an `@` word that finds nothing: still indexing, or no match.
+    pub fn mention_status(&self, input: &InputBuf) -> Option<&'static str> {
+        let text = input.as_str();
+        if self.closed_for.as_deref() == Some(text)
+            || (text.starts_with('/') && !text.contains(char::is_whitespace))
+        {
+            return None;
+        }
+        let (_, query) = mentions::active_mention(text, input.cursor())?;
+        if !self.mention_paths(&query).is_empty() {
+            return None;
+        }
+        if mentions::is_path_query(&query) || self.files.snapshot().1 {
+            Some("No matching files")
+        } else {
+            Some("Indexing files…")
+        }
     }
 
     fn mention_paths(&self, query: &str) -> Vec<String> {

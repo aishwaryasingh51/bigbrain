@@ -297,10 +297,29 @@ fn non_empty_file(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0)
 }
 
+/// Atomically claim the first unused `<prefix>-N.png` in `dir`, starting at
+/// `start`. The empty file is created with `create_new`, so an existing file
+/// (from an earlier TUI run) is never overwritten and two claims never collide.
+fn claim_free_png(dir: &Path, prefix: &str, start: usize) -> Result<PathBuf, String> {
+    for n in start.max(1)..start.max(1).saturating_add(100_000) {
+        let path = dir.join(format!("{prefix}-{n}.png"));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(_) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("cannot create paste file: {e}")),
+        }
+    }
+    Err("no free paste file name".to_string())
+}
+
 /// Convert an image file (HEIC/HEIF/TIFF/BMP) to PNG inside `dir`.
 pub fn convert_to_png(src: &Path, dir: &Path, seq: usize) -> Result<PathBuf, String> {
     fs::create_dir_all(dir).map_err(|e| format!("cannot create paste dir: {e}"))?;
-    let dest = dir.join(format!("image-{seq}.png"));
+    let dest = claim_free_png(dir, "image", seq)?;
     let ok = run_convert_cmd(src, &dest)?;
     if ok && non_empty_file(&dest) {
         touch_paste_dir(dir);
@@ -339,7 +358,7 @@ fn run_convert_cmd(src: &Path, dest: &Path) -> Result<bool, String> {
 /// Read an image from the system clipboard and save it as a PNG in `dir`.
 pub fn save_clipboard_image(dir: &Path, seq: usize) -> Result<PathBuf, String> {
     fs::create_dir_all(dir).map_err(|e| format!("cannot create paste dir: {e}"))?;
-    let dest = dir.join(format!("paste-{seq}.png"));
+    let dest = claim_free_png(dir, "paste", seq)?;
     let res = save_clipboard_image_to(&dest, dir, seq);
     if res.is_ok() && non_empty_file(&dest) {
         touch_paste_dir(dir);
@@ -351,7 +370,7 @@ pub fn save_clipboard_image(dir: &Path, seq: usize) -> Result<PathBuf, String> {
 }
 
 #[cfg(target_os = "macos")]
-fn save_clipboard_image_to(dest: &Path, dir: &Path, seq: usize) -> Result<(), String> {
+fn save_clipboard_image_to(dest: &Path, dir: &Path, _seq: usize) -> Result<(), String> {
     let png_path = dest
         .to_string_lossy()
         .replace('\\', "\\\\")
@@ -375,7 +394,10 @@ fn save_clipboard_image_to(dest: &Path, dir: &Path, seq: usize) -> Result<(), St
     let _ = fs::remove_file(dest);
 
     // Fallback: TIFF clipboard data converted to PNG via sips.
-    let tiff = dir.join(format!("paste-{seq}.tiff"));
+    let tiff = dir.join(format!(
+        "{}.tiff",
+        dest.file_stem().and_then(|n| n.to_str()).unwrap_or("paste")
+    ));
     let tiff_path = tiff
         .to_string_lossy()
         .replace('\\', "\\\\")
@@ -574,6 +596,18 @@ pub fn parse_dropped_paths(text: &str) -> Option<Vec<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claimed_paste_names_never_overwrite_earlier_images() {
+        let d = tempfile::tempdir().unwrap();
+        let old = d.path().join("paste-1.png");
+        fs::write(&old, b"earlier image").unwrap();
+        let a = claim_free_png(d.path(), "paste", 1).unwrap();
+        let b = claim_free_png(d.path(), "paste", 1).unwrap();
+        assert_eq!(a.file_name().unwrap(), "paste-2.png");
+        assert_eq!(b.file_name().unwrap(), "paste-3.png");
+        assert_eq!(fs::read(&old).unwrap(), b"earlier image");
+    }
 
     #[test]
     fn tokenize_handles_escapes_and_quotes() {

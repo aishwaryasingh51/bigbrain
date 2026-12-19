@@ -54,6 +54,10 @@ tokens! {
     AMBER_SLATE = 176, 154, 112;
     /// Warning / disagreement spark.
     WARNING = 244, 200, 110;
+    /// Approve button.
+    MINT = 126, 214, 164;
+    /// Deny button.
+    CORAL = 232, 112, 112;
 }
 
 /// How many colours the terminal can show.

@@ -28,6 +28,8 @@ pub const REVEAL_MAX_SECS: f64 = 2.5;
 pub const SCROLL_PAGE: usize = 10;
 /// Rows per mouse wheel notch.
 pub const WHEEL_ROWS: usize = 3;
+/// How long a first `^c` / `^q` waits for its confirming press.
+const QUIT_PRESS: Duration = Duration::from_secs(3);
 /// Viewport height hint for Peek scroll steps when the terminal height is unknown.
 const PEEK_VIEW_HINT: u16 = 24;
 /// Tension while a live disagreement is open (Thinking).
@@ -50,11 +52,22 @@ pub struct Turn {
 /// A message waiting to be sent to the relay (drained by the event loop).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Outgoing {
+    /// Matches the send to its result (`on_send_done`); 0 for raw commands.
+    pub id: u64,
     pub text: String,
     /// Sent while the halves were already thinking (Alt+Enter, steer now).
     pub steer: bool,
     /// Where it goes.
     pub dest: Dest,
+}
+
+/// A relay message sent but not yet confirmed: what to put back if it fails.
+#[derive(Clone, Debug)]
+struct InFlight {
+    id: u64,
+    text: String,
+    sent_ms: u64,
+    from_queue: bool,
 }
 
 /// Where an outgoing message is delivered.
@@ -357,6 +370,14 @@ pub struct App {
     peek_jobs: Vec<PeekJob>,
     input: InputBuf,
     input_focused: bool,
+    /// The box was left on purpose (Esc on an empty box): single-key shortcuts
+    /// (`c`, `x`, `?`, `Q Q`) act. Otherwise, in a chat, typing refocuses the box.
+    blur_shortcuts: bool,
+    /// A paste was cut at the character limit; the note stays until the box is
+    /// sent or emptied.
+    paste_trimmed: bool,
+    /// `^c` / `^q` pressed once and waiting for the confirming press.
+    quit_pending: Option<(char, Instant)>,
     /// One-line notice for the input box (e.g. a paste was trimmed); cleared by the next key.
     input_note: Option<&'static str>,
     /// Counter for `[Image #N]` attachment chips.
@@ -379,6 +400,11 @@ pub struct App {
     new_below: bool,
     send_error: Option<String>,
     outbox: Vec<Outgoing>,
+    /// Relay sends whose result has not come back yet.
+    inflight: Vec<InFlight>,
+    next_send_id: u64,
+    /// The message being sent came out of the queue (see `send_message`).
+    from_queue: bool,
     /// Popup menu, message queue and interrupt timer (see `composer.rs`).
     pub cx: Composer,
     turns: Vec<Turn>,
@@ -419,6 +445,9 @@ impl App {
             peek_jobs: Vec::new(),
             input: InputBuf::new(),
             input_focused: false,
+            blur_shortcuts: false,
+            paste_trimmed: false,
+            quit_pending: None,
             input_note: None,
             next_image_seq: 1,
             attachment_jobs: Vec::new(),
@@ -431,6 +460,9 @@ impl App {
             new_below: false,
             send_error: None,
             outbox: Vec::new(),
+            inflight: Vec::new(),
+            next_send_id: 1,
+            from_queue: false,
             cx: Composer::default(),
             turns: Vec::new(),
             scroll: 0,
@@ -489,7 +521,15 @@ impl App {
 
     /// Live wing text `(line1, line2)` for a half, if telemetry is attached.
     pub fn live_wing(&self, half: Half) -> Option<(String, String)> {
-        self.live.as_ref().map(|r| r.wing_lines(half))
+        let (l1, l2) = self.live.as_ref()?.wing_lines(half);
+        // The approval bar already shows the command: a clipped copy in the wing
+        // ("needs approval: r...") only repeats it.
+        if self.approvals.head().is_some()
+            && let Some(i) = l1.find("needs approval:")
+        {
+            return Some((l1[..i + "needs approval".len()].to_string(), l2));
+        }
+        Some((l1, l2))
     }
 
     /// True when a wing's second line is an honest-state warning (amber).
@@ -705,7 +745,7 @@ impl App {
             ^ (self.input.len() as u64 ^ ((self.input.cursor() as u64) << 8))
             ^ (u64::from(self.help_open) << 52)
             ^ (u64::from(self.new_below) << 51)
-            ^ (u64::from(self.input_note.is_some()) << 50)
+            ^ (u64::from(self.input_note().is_some()) << 50)
             ^ (u64::from(self.follow) << 49)
             ^ exp_bits
             ^ u64::from(self.send_error.is_some())
@@ -801,14 +841,14 @@ impl App {
         self.input_note = None;
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
+        // A pending ^c / ^q is forgotten by any other key.
+        if !(ctrl && matches!(key.code, KeyCode::Char('c' | 'q'))) {
+            self.quit_pending = None;
+        }
         // Quit and the cortex toggle work whatever has focus.
         match key.code {
-            KeyCode::Char('c') if ctrl => {
-                self.request_exit(ExitMode::Detach, true, now);
-                return;
-            }
-            KeyCode::Char('q') if ctrl => {
-                self.request_exit(ExitMode::Detach, false, now);
+            KeyCode::Char(k @ ('c' | 'q')) if ctrl => {
+                self.on_ctrl_quit(k, now_ms, now);
                 return;
             }
             KeyCode::Char('b') if ctrl => {
@@ -832,13 +872,18 @@ impl App {
             return;
         }
         // Esc twice within a second while the halves work: interrupt them both
-        // (never quits). Not while an approval waits: there Esc has its own job.
+        // (never quits, never leaves the box). Not while an approval waits: there
+        // Esc has its own job. An Esc that closes a menu never counts.
         if key.code == KeyCode::Esc && !ctrl && !alt {
-            if self.brains_working() && self.approvals.head().is_none() {
+            if self.input_focused && self.popup().is_some() {
+                self.cx.forget_esc();
+            } else if self.brains_working() && self.approvals.head().is_none() {
                 if self.cx.esc_pressed(now) {
                     self.interrupt(now_ms);
-                    return;
+                } else {
+                    self.cx.set_brief_notice("Esc again to stop", now_ms, 1200);
                 }
+                return;
             } else {
                 self.cx.forget_esc();
             }
@@ -849,7 +894,10 @@ impl App {
             KeyUse::Ignored => {}
             use_ => {
                 match use_ {
-                    KeyUse::ConsumedBlur => self.input_focused = false,
+                    KeyUse::ConsumedBlur => {
+                        self.input_focused = false;
+                        self.blur_shortcuts = false;
+                    }
                     KeyUse::ConsumedFocusInput => self.input_focused = true,
                     _ => {}
                 }
@@ -869,7 +917,12 @@ impl App {
         match key.code {
             KeyCode::PageUp => self.scroll_by(-(self.page() as isize), now_ms),
             KeyCode::PageDown => self.scroll_by(self.page() as isize, now_ms),
-            KeyCode::Tab if self.screen == Screen::Answering => {
+            // An open menu takes Tab first; the split only toggles when there is one.
+            KeyCode::Tab
+                if self.screen == Screen::Answering
+                    && !(self.input_focused && self.popup().is_some())
+                    && self.has_disagreements() =>
+            {
                 self.toggle_disagreement(now_ms);
             }
             _ if self.input_focused => self.on_input_key(key, ctrl, alt, now_ms),
@@ -888,16 +941,25 @@ impl App {
             self.cx.sel = 0;
         }
         match key.code {
-            KeyCode::Esc => self.input_focused = false,
+            KeyCode::Esc => {
+                self.input_focused = false;
+                self.blur_shortcuts = self.chat.is_some() && self.input.is_empty();
+            }
             // Alt+Enter while the halves work: steer now. Idle: a newline, as ever.
             KeyCode::Enter if alt && self.brains_working() => self.submit(now_ms, true),
             KeyCode::Enter => {
-                if alt || shift {
+                if alt || shift || self.backslash_newline() {
                     self.type_char('\n');
+                } else if self.input.is_empty() && self.cx.paused && !self.cx.queue.is_empty() {
+                    self.cx.paused = false;
+                    self.cx.set_notice("queue resumed", now_ms);
+                    self.pump_queue(now_ms);
                 } else {
                     self.submit(now_ms, false);
                 }
             }
+            // ^s: steer now without needing Option-as-Alt (macOS).
+            KeyCode::Char('s') if ctrl && self.brains_working() => self.submit(now_ms, true),
             KeyCode::Char('x') if ctrl => self.unqueue_last(),
             KeyCode::Char('j') if ctrl => self.type_char('\n'),
             KeyCode::Char('a') if ctrl => self.input.home(),
@@ -937,25 +999,103 @@ impl App {
         }
     }
 
-    /// Shortcuts that only exist while the chat box is blurred.
+    /// Keys while the chat box is blurred. In a chat, typing never gets lost:
+    /// any printable key (and Backspace/Delete/Left/Right) refocuses the box and
+    /// acts there. The few single-key shortcuts (`c` copy, `x` unqueue, `?` help,
+    /// `i`, `Q Q`) only act after a deliberate Esc on an empty box. The demo-only
+    /// keys (`q`, `1 2 3`, Space) exist only without live data.
     fn on_global_key(&mut self, key: KeyEvent, now_ms: u64) {
+        let chat = self.chat.is_some();
+        let live = self.live.is_some();
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let shortcuts = self.shortcuts_active();
+        if chat && !ctrl && !alt {
+            let is_shortcut = shortcuts
+                && matches!(
+                    key.code,
+                    KeyCode::Char('c' | 'x' | '?' | 'i' | 'Q') | KeyCode::Enter
+                );
+            let typing = matches!(
+                key.code,
+                KeyCode::Char(_) | KeyCode::Backspace | KeyCode::Delete | KeyCode::Left
+            ) || key.code == KeyCode::Right;
+            if typing && !is_shortcut {
+                self.input_focused = true;
+                self.blur_shortcuts = false;
+                self.on_input_key(key, ctrl, alt, now_ms);
+                return;
+            }
+        }
         match key.code {
-            KeyCode::Char('Q') => self.on_shift_q(),
-            KeyCode::Char('q') if key.modifiers.contains(KeyModifiers::SHIFT) => self.on_shift_q(),
-            KeyCode::Char('q') => self.request_exit(ExitMode::Detach, false, self.now),
-            KeyCode::Char('1') => self.manual_screen(Screen::Idle, now_ms),
-            KeyCode::Char('2') => self.manual_screen(Screen::Thinking, now_ms),
-            KeyCode::Char('3') => self.manual_screen(Screen::Answering, now_ms),
-            KeyCode::Char(' ') => self.paused = !self.paused,
-            KeyCode::Char('?') => self.help_open = true,
-            KeyCode::Enter | KeyCode::Char('i') => self.input_focused = true,
-            KeyCode::Char('x') => self.unqueue_last(),
-            KeyCode::Char('c') => self.copy_viewed(now_ms),
+            KeyCode::Char('Q') if shortcuts => self.on_shift_q(),
+            KeyCode::Char('q') if shortcuts && key.modifiers.contains(KeyModifiers::SHIFT) => {
+                self.on_shift_q()
+            }
+            KeyCode::Char('q') if !chat => self.request_exit(ExitMode::Detach, false, self.now),
+            KeyCode::Char('1') if !live => self.manual_screen(Screen::Idle, now_ms),
+            KeyCode::Char('2') if !live => self.manual_screen(Screen::Thinking, now_ms),
+            KeyCode::Char('3') if !live => self.manual_screen(Screen::Answering, now_ms),
+            KeyCode::Char(' ') if !live => self.paused = !self.paused,
+            KeyCode::Char('?') if shortcuts => self.help_open = true,
+            KeyCode::Enter | KeyCode::Char('i') if shortcuts => {
+                self.input_focused = true;
+                self.blur_shortcuts = false;
+            }
+            KeyCode::Char('x') if shortcuts => self.unqueue_last(),
+            KeyCode::Char('c') if shortcuts => self.copy_viewed(now_ms),
             KeyCode::Up => self.scroll_by(-1, now_ms),
             KeyCode::Down => self.scroll_by(1, now_ms),
             KeyCode::Home => self.jump_top(),
             KeyCode::End => self.jump_bottom(),
             _ => {}
+        }
+    }
+
+    /// `^c` / `^q`. In a chat they never throw work away by surprise: `^c` clears
+    /// a draft (Up brings it back), else stops a working pair, else needs a second
+    /// press; `^q` with a draft needs a second press, otherwise quits.
+    fn on_ctrl_quit(&mut self, k: char, now_ms: u64, now: Instant) {
+        let confirmed = self
+            .quit_pending
+            .is_some_and(|(p, at)| p == k && now.saturating_duration_since(at) <= QUIT_PRESS);
+        self.quit_pending = None;
+        if self.chat.is_none() || confirmed {
+            self.request_exit(ExitMode::Detach, k == 'c', now);
+            return;
+        }
+        if k == 'c' {
+            if !self.input.is_empty() {
+                let text = self.input.expand_chips();
+                self.input.remember(text.trim());
+                self.input.clear();
+                self.cx
+                    .set_notice("draft cleared (Up brings it back)", now_ms);
+                return;
+            }
+            if self.brains_working() {
+                self.interrupt(now_ms);
+                return;
+            }
+            self.quit_pending = Some((k, now));
+            self.cx.set_notice("^c again to quit", now_ms);
+        } else if self.input.is_empty() {
+            self.request_exit(ExitMode::Detach, false, now);
+        } else {
+            self.quit_pending = Some((k, now));
+            self.cx
+                .set_notice("^q again to quit (the draft is lost)", now_ms);
+        }
+    }
+
+    /// True when the text ends in `\` at the cursor: Enter then makes a newline
+    /// (the backslash is removed), as in Claude Code.
+    fn backslash_newline(&mut self) -> bool {
+        if self.input.cursor() == self.input.len() && self.input.as_str().ends_with('\\') {
+            self.input.backspace();
+            true
+        } else {
+            false
         }
     }
 
@@ -978,6 +1118,20 @@ impl App {
             self.send_error = None;
         } else {
             self.input_note = Some("limit reached");
+        }
+    }
+
+    /// While blurred in a chat: single-key shortcuts act (after a deliberate Esc
+    /// on an empty box). Always true outside a chat.
+    pub fn shortcuts_active(&self) -> bool {
+        self.chat.is_none() || (self.blur_shortcuts && self.input.is_empty())
+    }
+
+    /// True when the shown answer has disagreements to inspect (demo: always).
+    fn has_disagreements(&self) -> bool {
+        match self.current_answer() {
+            Some(doc) => !doc.disagreements.is_empty(),
+            None => self.live.is_none(),
         }
     }
 
@@ -1109,7 +1263,10 @@ impl App {
     }
     /// A short notice for the chat box (`None` when there is none).
     pub fn input_note(&self) -> Option<&'static str> {
-        self.input_note
+        self.input_note.or_else(|| {
+            (self.paste_trimmed && !self.input.is_empty())
+                .then_some("paste cut at the character limit")
+        })
     }
 
     // -- mouse and paste ----------------------------------------------------
@@ -1215,6 +1372,7 @@ impl App {
         }
         if hit(l.chat) {
             self.input_focused = true;
+            self.blur_shortcuts = false;
             let t = l.input_text;
             if hit(t) && t.width > 0 {
                 let row = usize::from(y - t.y) + self.input.view_top();
@@ -1224,7 +1382,11 @@ impl App {
             }
             return;
         }
-        self.input_focused = false;
+        // A chat keeps the keyboard where it was: only Esc leaves the box, so a
+        // stray click never turns typing into shortcuts.
+        if self.chat.is_none() {
+            self.input_focused = false;
+        }
     }
 
     /// Bracketed paste: dropped existing file paths become attachment chips;
@@ -1235,7 +1397,12 @@ impl App {
             return;
         }
         if !self.input_focused {
-            return;
+            // A paste into a blurred chat box focuses it and inserts.
+            if self.chat.is_none() {
+                return;
+            }
+            self.input_focused = true;
+            self.blur_shortcuts = false;
         }
         self.send_error = None;
         if let Some(paths) = crate::attachments::parse_dropped_paths(text) {
@@ -1274,10 +1441,12 @@ impl App {
             self.input_note = trimmed.then_some("limit reached");
             return;
         }
-        self.input_note = self
-            .input
-            .insert_str(text)
-            .then_some("pasted text trimmed to the limit");
+        if self.input.is_empty() {
+            self.paste_trimmed = false;
+        }
+        if self.input.insert_str(text) {
+            self.paste_trimmed = true;
+        }
     }
 
     fn paste_dir(&self) -> PathBuf {
@@ -1363,7 +1532,10 @@ impl App {
                 self.input.remember(&text);
                 self.input.clear();
                 self.send_error = None;
-                self.cx.set_notice("queued", now_ms);
+                // The queue strip already lists it; the badge is for screens without one.
+                if self.ui.get().strip.width == 0 {
+                    self.cx.set_notice("queued", now_ms);
+                }
             } else {
                 self.cx.set_notice("queue is full", now_ms);
             }
@@ -1377,6 +1549,8 @@ impl App {
 
     /// Echo `text` as a new turn and queue it for the relay.
     fn send_message(&mut self, text: String, steer: bool, now_ms: u64) {
+        // Sending is an explicit act: a paused queue (after Stop) goes on.
+        self.cx.paused = false;
         let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
         let gist = sanitize_summary(first, 80);
         // Keep user prompt paragraphs intact (up to INPUT_MAX_CHARS), normalizing CRLF.
@@ -1395,7 +1569,16 @@ impl App {
         self.set_expanded(false, now_ms);
         self.mo.send_start = Some(now_ms);
         if self.chat.is_some() {
+            let id = self.next_send_id;
+            self.next_send_id += 1;
+            self.inflight.push(InFlight {
+                id,
+                text: text.clone(),
+                sent_ms: now_ms,
+                from_queue: std::mem::take(&mut self.from_queue),
+            });
             self.outbox.push(Outgoing {
+                id,
                 text,
                 steer,
                 dest: Dest::Relay,
@@ -1432,6 +1615,11 @@ impl App {
         &self.cx.queue
     }
 
+    /// The queue is held after Stop until the user sends or resumes.
+    pub fn queue_paused(&self) -> bool {
+        self.cx.paused && !self.cx.queue.is_empty()
+    }
+
     /// A short dynamic notice (queued, stopped, unknown command...).
     pub fn notice_at(&self, now_ms: u64) -> Option<&str> {
         self.cx.notice(now_ms)
@@ -1443,6 +1631,14 @@ impl App {
             return None;
         }
         self.cx.popup(&self.input)
+    }
+
+    /// A one-line status for an `@` word with no matches (indexing / none).
+    pub fn popup_status(&self) -> Option<&'static str> {
+        if !self.input_focused {
+            return None;
+        }
+        self.cx.mention_status(&self.input)
     }
 
     /// Popup keys: Up/Down move, Enter/Tab pick, Esc closes. True when handled.
@@ -1498,14 +1694,14 @@ impl App {
                 }
                 for (half, t) in sends {
                     self.outbox.push(Outgoing {
+                        id: 0,
                         text: t,
                         steer: false,
                         dest: Dest::Raw(half),
                     });
                 }
-                if let Some(n) = notice {
-                    self.cx.set_notice(n, now_ms);
-                }
+                let n = notice.unwrap_or_else(|| "sent · ^p shows the pane".to_string());
+                self.cx.set_notice(n, now_ms);
             }
         }
     }
@@ -1537,7 +1733,14 @@ impl App {
                 });
             }
         }
-        self.cx.set_notice("stopped", now_ms);
+        if self.cx.queue.is_empty() {
+            self.cx.set_notice("stopped", now_ms);
+        } else {
+            // Stopped means stopped: queued follow-ups wait for the user.
+            self.cx.paused = true;
+            self.cx
+                .set_notice("stopped · queue paused (Enter resumes)", now_ms);
+        }
         self.sync_live(now_ms);
     }
 
@@ -1635,6 +1838,7 @@ impl App {
     /// Deliver the oldest queued message once both halves are idle.
     fn pump_queue(&mut self, now_ms: u64) {
         if self.cx.queue.is_empty() || self.live.is_none() {
+            self.cx.paused = false;
             return;
         }
         if self.any_half_offline() {
@@ -1646,11 +1850,13 @@ impl App {
         if self.chat.is_none() {
             return;
         }
-        if self.brains_working() || self.exiting.is_some() {
+        if self.cx.paused || self.brains_working() || self.exiting.is_some() {
             return;
         }
         let text = self.cx.queue.remove(0);
+        self.from_queue = true;
         self.send_message(text, false, now_ms);
+        self.from_queue = false;
     }
 
     /// Toggle the in-TUI Peek overlay (`^p`).
@@ -1752,6 +1958,41 @@ impl App {
     /// Messages queued for the relay since the last call.
     pub fn take_outbox(&mut self) -> Vec<Outgoing> {
         std::mem::take(&mut self.outbox)
+    }
+
+    /// A relay send (see [`Outgoing::id`]) finished. On failure the message is
+    /// not lost: its ghost turn goes away and the text comes back into the box
+    /// (or to the front of the paused queue), with the error shown.
+    pub fn on_send_done(&mut self, id: u64, res: Result<(), String>, now_ms: u64) {
+        let sent = self
+            .inflight
+            .iter()
+            .position(|f| f.id == id)
+            .map(|i| self.inflight.remove(i));
+        let Err(e) = res else { return };
+        let mut note = e;
+        if let Some(f) = sent {
+            if let Some(i) = self
+                .turns
+                .iter()
+                .rposition(|t| t.sent_ms == f.sent_ms && t.answer.is_none())
+            {
+                self.turns.remove(i);
+                self.scroll = 0;
+                self.follow = true;
+            }
+            if f.from_queue {
+                self.cx.queue.insert(0, f.text);
+                self.cx.paused = true;
+                note.push_str(" · back in the queue (Enter retries)");
+            } else if self.input.is_empty() {
+                self.input.insert_str(&f.text);
+                note.push_str(" · not sent, Enter retries");
+            } else {
+                note.push_str(" · not sent, Up recalls it");
+            }
+        }
+        self.on_send_result(Err(note), now_ms);
     }
 
     /// The background send finished: show the error, or nothing on success.
@@ -2294,7 +2535,13 @@ mod tests {
         assert!(!a.quit);
         assert_eq!(a.input(), "quit 123 q");
         assert_eq!(a.screen, Screen::Idle);
-        a.on_key_at(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL), 0);
+        // ^c with a draft clears it first; on an empty box it needs a second press.
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        a.on_key_at(ctrl_c, 0);
+        assert!(!a.quit && a.input().is_empty());
+        a.on_key_at(ctrl_c, 0);
+        assert!(!a.quit, "first ^c on an empty box only arms the quit");
+        a.on_key_at(ctrl_c, 0);
         assert!(a.quit);
         let mut b = chat_app(dir.path());
         b.on_key_at(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL), 0);
@@ -2349,7 +2596,7 @@ mod tests {
     }
 
     #[test]
-    fn blurred_q_quits_and_enter_refocuses() {
+    fn blurred_q_types_in_a_chat_and_enter_refocuses() {
         let dir = tempfile::tempdir().unwrap();
         let mut a = chat_app(dir.path());
         a.on_key_at(key(KeyCode::Esc), 0);
@@ -2358,7 +2605,13 @@ mod tests {
         assert!(a.input_focused());
         a.on_key_at(key(KeyCode::Esc), 0);
         a.on_key_at(key(KeyCode::Char('q')), 0);
-        assert!(a.quit || a.exiting.is_some());
+        assert!(!a.quit && a.exiting.is_none(), "q never quits a chat");
+        assert!(a.input_focused());
+        assert_eq!(a.input(), "q");
+        // Watch-only and demo keep `q` as detach.
+        let mut d = mapp(Screen::Idle);
+        d.on_key_at(key(KeyCode::Char('q')), 0);
+        assert!(d.quit || d.exiting.is_some());
     }
 
     #[test]
@@ -2389,6 +2642,7 @@ mod tests {
         assert_eq!(
             out,
             vec![Outgoing {
+                id: out[0].id,
                 text: "build it".into(),
                 steer: false,
                 dest: Dest::Relay
@@ -3234,13 +3488,18 @@ mod tests {
         a.take_outbox();
         let t0 = Instant::now();
         a.on_key_when(key(KeyCode::Esc), 2, t0);
-        assert!(!a.input_focused(), "first Esc blurs as before");
+        assert!(
+            a.input_focused(),
+            "first Esc arms the stop, box stays focused"
+        );
+        assert_eq!(a.notice_at(2), Some("Esc again to stop"));
         assert_eq!(a.take_interrupts(), 0);
         a.on_key_when(key(KeyCode::Esc), 3, t0 + Duration::from_millis(400));
         assert_eq!(a.take_interrupts(), 1);
         assert!(!a.brains_working());
         assert!(!a.quit);
         assert_eq!(a.notice_at(3), Some("stopped"));
+        assert!(a.input_focused(), "stopping keeps the box focused");
     }
 
     #[test]
@@ -3348,6 +3607,7 @@ mod tests {
         // Focused: `c` is just a letter.
         a.on_key_at(key(KeyCode::Char('c')), 1);
         assert_eq!(a.input(), "c");
+        a.on_key_at(key(KeyCode::Backspace), 1);
         a.on_key_at(key(KeyCode::Esc), 2);
         a.on_key_at(key(KeyCode::Char('c')), 3);
         assert_eq!(a.notice_at(3), Some("nothing to copy"));
@@ -3445,3 +3705,6 @@ mod tests {
         assert!(!q[0].contains("[Image #1]"), "{q:?}");
     }
 }
+
+#[cfg(test)]
+mod keys_tests;

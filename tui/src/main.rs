@@ -29,7 +29,13 @@ fn is_sound_thread(name: Option<&str>) -> bool {
 /// Give the terminal back: mouse reporting and bracketed paste off, cursor shown,
 /// then raw mode and the alternate screen as `ratatui::restore()` does. Safe to
 /// call more than once, or when a mode was never switched on.
+/// Set when the kitty keyboard flags were pushed, so restore pops exactly once.
+static KEYS_ENHANCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn restore_terminal() {
+    if KEYS_ENHANCED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        let _ = crossterm::execute!(io::stdout(), crossterm::event::PopKeyboardEnhancementFlags);
+    }
     let _ = crossterm::execute!(
         io::stdout(),
         crossterm::event::DisableMouseCapture,
@@ -104,6 +110,19 @@ fn init_terminal(mouse: bool) -> io::Result<Term> {
         )?;
         if mouse {
             crossterm::execute!(io::stdout(), crossterm::event::EnableMouseCapture)?;
+        }
+        // Where the terminal speaks the kitty keyboard protocol, ask it to report
+        // Shift+Enter as its own key (the new-line key on macOS).
+        if crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false)
+            && crossterm::execute!(
+                io::stdout(),
+                crossterm::event::PushKeyboardEnhancementFlags(
+                    crossterm::event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                )
+            )
+            .is_ok()
+        {
+            KEYS_ENHANCED.store(true, std::sync::atomic::Ordering::SeqCst);
         }
         Terminal::new(CrosstermBackend::new(BufWriter::with_capacity(
             64 * 1024,
@@ -477,7 +496,8 @@ enum Msg {
     Input(Event),
     Telemetry(Envelope),
     /// A background `hc send` finished.
-    Sent(Result<(), String>),
+    /// A relay send finished (`id` 0: a raw command or an interrupt).
+    Sent(u64, Result<(), String>),
     /// A background approval job (pane read or key send) finished.
     Approval(approval::ApprovalResult),
     /// A background peek job (pane read or Herdr focus) finished.
@@ -504,10 +524,10 @@ fn spawn_sends(app: &mut App, tx: &mpsc::Sender<Msg>) {
                         chat::send_raw(half, cfg.relay.as_deref(), &cfg.session, &out.text)
                     }
                 };
-                let _ = tx.send(Msg::Sent(res));
+                let _ = tx.send(Msg::Sent(out.id, res));
             });
         if spawned.is_err() {
-            app.on_send_result(Err("cannot start send".into()), telemetry::now_ms());
+            app.on_send_done(out.id, Err("cannot start send".into()), telemetry::now_ms());
         }
     }
 }
@@ -524,7 +544,7 @@ fn spawn_interrupts(app: &mut App, tx: &mpsc::Sender<Msg>) {
             .spawn(move || {
                 let errs = chat::interrupt(cfg.relay.as_deref(), &cfg.session);
                 if !errs.is_empty() {
-                    let _ = tx.send(Msg::Sent(Err(format!("stop: {}", errs.join("; ")))));
+                    let _ = tx.send(Msg::Sent(0, Err(format!("stop: {}", errs.join("; ")))));
                 }
             });
     }
@@ -722,7 +742,7 @@ fn event_loop(
                         sound.play(cue);
                     }
                 }
-                Msg::Sent(res) => app.on_send_result(res, telemetry::now_ms()),
+                Msg::Sent(id, res) => app.on_send_done(id, res, telemetry::now_ms()),
                 Msg::Approval(res) => app.on_approval_result(res, telemetry::now_ms()),
                 Msg::Peek(res) => app.on_peek_result(res, telemetry::now_ms()),
                 Msg::Attachment(res) => app.on_attachment_result(res),
