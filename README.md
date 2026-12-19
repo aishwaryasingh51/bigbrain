@@ -80,6 +80,12 @@ When a half needs a yes or no, a bar appears above the chat box with **Approve**
 
 <img src="docs/media/safety-ux.gif" alt="Approval bar with a risky command armed for a second press, a three-line chat box, and the help card" width="900">
 
+### A richer chat box
+
+Paste images (`Ctrl+V`, saved as PNG) or drag and drop image/file paths (HEIC, TIFF and BMP are auto-converted to PNG) and they attach as `[Image #N]` chips. Type `/` for slash commands (`/help`, `/cls`, `/clear`, `/compact`, `/model`, `/usage`, `/opus <cmd>`, `/neon <cmd>`, `/quit`), or `@` for fuzzy file mentions with `~/` expansion. While the halves are working, you can queue follow-up prompts (`Enter`), steer immediately (`Alt+Enter`), or interrupt with `Esc Esc` or the **Stop** button. Transcript answers render italic, links, tables and attachment chips, and `c` copies a message.
+
+<img src="docs/media/tui-queue.png" alt="Working queue strip above the chat box with a queued prompt and the Stop button" width="720">
+
 ### Degrades gracefully
 
 Motion is a feature, never a requirement. `--ascii`, `--static` and `--reduce-motion` fall back to plain glyphs and change-only redraws. Below: the default render on the left, `--ascii` on the right.
@@ -156,8 +162,13 @@ With chat on (`--watch`), the input box has focus.
 
 | In the chat box | |
 |---|---|
-| `Enter` | Send (steers the work if the halves are already thinking) |
-| `Alt+Enter`, `Shift+Enter`, `^j` | New line |
+| `Enter` | Send (or queue while the halves are working) |
+| `Alt+Enter` | Steer immediately while working (otherwise new line) |
+| `Shift+Enter`, `^j` | New line |
+| `^v` | Paste image from clipboard as an `[Image #N]` chip |
+| `/` | Slash commands (`/help`, `/cls`, `/clear`, `/compact`, `/model`, `/usage`, `/opus`, `/neon`, `/quit`) |
+| `@` | Fuzzy file mentions (`~/` expansion) |
+| `Esc Esc` | Interrupt current work (same as clicking **Stop**) |
 | `Alt` or `^` + `Left`/`Right` | Jump by word |
 | `^w`, `Alt+Backspace` | Delete word |
 | `^k`, `^a`, `^e` | Kill to end of line, line start, line end |
@@ -174,6 +185,7 @@ With chat on (`--watch`), the input box has focus.
 | `1` / `2` / `3` | Idle / Thinking / Answering |
 | `Space` | Pause |
 | `Up`/`Down`, `Home`/`End` | Scroll |
+| `c` | Copy a transcript message |
 | `?` | The help card |
 | `q` | Quit |
 
