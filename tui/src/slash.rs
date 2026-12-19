@@ -5,9 +5,9 @@
 
 use crate::telemetry::Half;
 
-/// agy 1.5.32 has not been confirmed to accept an interactive `/clear` or
-/// `/compact`. Until it is, those two go to Claude only, with a notice.
-pub const AGY_CLEAR_COMPACT_CONFIRMED: bool = false;
+/// agy 1.5.32 accepts an interactive `/clear` and `/compact` (confirmed), so
+/// both go to both halves. Set false to hold them back for Claude only.
+pub const AGY_CLEAR_COMPACT_CONFIRMED: bool = true;
 
 /// Where a command is handled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -278,12 +278,15 @@ mod tests {
     }
 
     #[test]
-    fn clear_and_compact_stay_with_claude_until_agy_is_verified() {
+    fn clear_and_compact_go_to_both_halves() {
         for c in ["/clear", "/compact"] {
             match route(c) {
                 Route::Send { sends, notice } => {
-                    assert_eq!(sends, vec![(Half::Opus, c.to_string())]);
-                    assert!(notice.unwrap().contains("agy not verified"));
+                    assert_eq!(
+                        sends,
+                        vec![(Half::Opus, c.to_string()), (Half::Neon, c.to_string())]
+                    );
+                    assert!(notice.is_none());
                 }
                 other => panic!("{other:?}"),
             }

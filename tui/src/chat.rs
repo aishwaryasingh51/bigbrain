@@ -46,11 +46,6 @@ pub fn send(override_term: Option<&str>, session: &str, text: &str) -> Result<()
     run_hc_send("hc", &term, &compose(text, session), SEND_TIMEOUT)
 }
 
-/// Key that interrupts a working Claude Code (`hc keys <term> <key>`).
-pub const CLAUDE_INTERRUPT_KEY: &str = "esc";
-/// Key that interrupts a working agy. Pending verification on agy 1.5.32.
-pub const AGY_INTERRUPT_KEY: &str = "esc";
-
 /// The Neon (agy) terminal: `BIGBRAIN_PARTNER_ID` / `BIGBRAIN_NEON_TERM`, else
 /// the discovered partner of the Herdr pair.
 pub fn resolve_neon(session: &str) -> Option<String> {
@@ -67,23 +62,27 @@ pub fn send_raw(half: Half, relay: Option<&str>, session: &str, text: &str) -> R
         Half::Opus => NO_RELAY.to_string(),
         Half::Neon => "no agy pane found".to_string(),
     })?;
-    run_hc_send("hc", &term, text, SEND_TIMEOUT)
+    run_hc_cmd(
+        hc_command("hc", &["send", "--", &term, text], true),
+        SEND_TIMEOUT,
+    )
 }
 
-/// Press each half's interrupt key. Never touches the TUI. Returns the errors.
+/// Interrupt both halves with `hc interrupt <term>` (presses each pane's own
+/// stop key; esc for Claude Code and agy 1.5.32). Never touches the TUI.
+/// Returns the errors.
 pub fn interrupt(relay: Option<&str>, session: &str) -> Vec<String> {
     let mut errs = Vec::new();
-    for (half, key) in [
-        (Half::Opus, CLAUDE_INTERRUPT_KEY),
-        (Half::Neon, AGY_INTERRUPT_KEY),
-    ] {
+    for half in [Half::Opus, Half::Neon] {
         let term = match half {
             Half::Opus => resolve_relay(relay, session),
             Half::Neon => resolve_neon(session),
         };
         match term {
             Some(t) => {
-                if let Err(e) = run_hc("hc", &["keys", &t, key], SEND_TIMEOUT) {
+                if let Err(e) =
+                    run_hc_cmd(hc_command("hc", &["interrupt", &t], false), SEND_TIMEOUT)
+                {
                     errs.push(e);
                 }
             }
@@ -96,13 +95,27 @@ pub fn interrupt(relay: Option<&str>, session: &str) -> Vec<String> {
 
 /// Run `<program> send -- <term> <text>` with a timeout.
 fn run_hc_send(program: &str, term: &str, text: &str, timeout: Duration) -> Result<(), String> {
-    run_hc(program, &["send", "--", term, text], timeout)
+    run_hc_cmd(
+        hc_command(program, &["send", "--", term, text], false),
+        timeout,
+    )
 }
 
-/// Run `<program> <args>` with a timeout; stderr becomes the error.
-fn run_hc(program: &str, args: &[&str], timeout: Duration) -> Result<(), String> {
-    let mut child = Command::new(program)
-        .args(args)
+/// The `hc` command line. With `bare` the Herdr terminal id is removed from its
+/// environment: otherwise Herdr wraps the text as `<hc from="..">..</hc>`, and
+/// the receiving agent reads a slash command as an ordinary prompt.
+fn hc_command(program: &str, args: &[&str], bare: bool) -> Command {
+    let mut c = Command::new(program);
+    c.args(args);
+    if bare {
+        c.env_remove("HC_TERMINAL_ID");
+    }
+    c
+}
+
+/// Run an `hc` command with a timeout; stderr becomes the error.
+fn run_hc_cmd(mut cmd: Command, timeout: Duration) -> Result<(), String> {
+    let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -144,6 +157,17 @@ mod tests {
     #[test]
     fn explicit_relay_wins() {
         assert_eq!(resolve_relay(Some(" t9 "), "s").as_deref(), Some("t9"));
+    }
+
+    #[test]
+    fn slash_dispatch_removes_the_terminal_id_but_chat_keeps_it() {
+        let bare = hc_command("hc", &["send", "--", "t1", "/clear"], true);
+        assert!(
+            bare.get_envs()
+                .any(|(k, v)| k == "HC_TERMINAL_ID" && v.is_none())
+        );
+        let chat = hc_command("hc", &["send", "--", "t1", "hello"], false);
+        assert!(chat.get_envs().all(|(k, _)| k != "HC_TERMINAL_ID"));
     }
 
     #[test]

@@ -2897,7 +2897,7 @@ mod tests {
     }
 
     #[test]
-    fn cls_clears_the_view_only_and_clear_also_sends() {
+    fn cls_clears_the_view_only_and_clear_also_sends_to_both() {
         let dir = tempfile::tempdir().unwrap();
         let mut a = chat_app(dir.path());
         type_str(&mut a, "hi");
@@ -2915,8 +2915,9 @@ mod tests {
         a.on_key_at(key(KeyCode::Enter), 9);
         assert!(a.turns().is_empty());
         let out = a.take_outbox();
-        assert_eq!(out.len(), 1, "agy not verified yet: Claude only");
+        assert_eq!(out.len(), 2, "both halves");
         assert_eq!(out[0].dest, Dest::Raw(Half::Opus));
+        assert_eq!(out[1].dest, Dest::Raw(Half::Neon));
     }
 
     #[test]

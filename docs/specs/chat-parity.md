@@ -20,7 +20,7 @@ The Big Brain chat box should do what the Claude Code and agy chat boxes do: pas
 
 **C. Slash commands**
 7. `/` at the start of the input opens a filtered menu (Up/Down, Enter or Tab picks, Esc closes).
-8. Three groups. TUI-local: `/help`, `/cls` (clears the transcript view only), `/quit`. Shared, sent to both halves: `/compact`, `/clear` (clears both halves AND the view), `/model`, and `/usage` (sent as `/quota` to agy). `/clear` and `/compact` must be confirmed working on agy 1.5.32 before they are routed to agy; until then they go to Claude only and a notice says agy was skipped. Half-specific: `/opus <cmd>` or `/neon <cmd>` sends only to that half (Claude: `/effort`, `/cost`, `/context`; agy: `/quota`, `/credits`).
+8. Three groups. TUI-local: `/help`, `/cls` (clears the transcript view only), `/quit`. Shared, sent to both halves: `/compact`, `/clear` (clears both halves AND the view), `/model`, and `/usage` (sent as `/quota` to agy). `/clear` and `/compact` are confirmed working on agy 1.5.32, so they go to both halves. Slash commands are sent with `HC_TERMINAL_ID` removed from the `hc` environment so Herdr does not wrap them as a prompt. Half-specific: `/opus <cmd>` or `/neon <cmd>` sends only to that half (Claude: `/effort`, `/cost`, `/context`; agy: `/quota`, `/credits`).
 9. Nothing is blindly broadcast. An unknown command shows a notice and sends nothing.
 
 **D. @ mentions**
@@ -28,7 +28,7 @@ The Big Brain chat box should do what the Claude Code and agy chat boxes do: pas
 11. `~/` expands to the home folder. The picked path is inserted, quoted if it has spaces.
 
 **E. Interrupt and queue**
-12. Esc pressed twice within 1 second while the brains are working, or a click on a Stop button, cancels the active turn in both panes. Claude Code gets Esc through `hc keys`. agy gets its own interrupt key; the exact key must be verified on agy 1.5.32 before building. It never quits the TUI.
+12. Esc pressed twice within 1 second while the brains are working, or a click on a Stop button, cancels the active turn in both panes. Claude Code gets Esc through `hc keys`. Both panes are interrupted with `hc interrupt` (esc on Claude Code and on agy 1.5.32, confirmed). It never quits the TUI.
 13. A message sent while the brains are working goes into a queue strip above the input and is delivered when both halves are idle. A queued item can be removed (click or key).
 14. The existing steer stays as an explicit choice: Alt+Enter means "steer now".
 
