@@ -51,12 +51,21 @@ pub fn draw_strip(f: &mut Frame, app: &App, pal: Pal, area: Rect) {
     let working = app.brains_working();
     let queue = app.queued();
     let dot = pal.glyph("●", "*");
-    let head = if working {
+    // Esc belongs to the approval bar while one waits, so it cannot stop anything.
+    let head = if working && app.approvals.head().is_some() {
+        format!(" {dot} working · answer the approval first")
+    } else if working {
         format!(" {dot} working · Esc Esc stops")
+    } else if app.queue_paused() {
+        format!(" {dot} stopped · queue paused · Enter on an empty box resumes")
     } else {
         format!(" {dot} queued · sent when both halves are idle")
     };
-    let head_col = if working { theme::KEY } else { theme::MUTED };
+    let head_col = if working || app.queue_paused() {
+        theme::KEY
+    } else {
+        theme::MUTED
+    };
     put(
         buf,
         area,

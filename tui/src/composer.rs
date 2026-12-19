@@ -60,6 +60,8 @@ type MentionCache = (String, usize, bool, Vec<String>);
 pub struct Composer {
     /// Messages waiting for both halves to go idle.
     pub queue: Vec<String>,
+    /// Stop was pressed: the queue holds until the user sends or resumes it.
+    pub paused: bool,
     last_esc: Option<Instant>,
     /// Highlighted popup row.
     pub sel: usize,
@@ -89,6 +91,14 @@ impl Composer {
 
     pub fn set_notice(&mut self, text: impl Into<String>, now_ms: u64) {
         self.notice = Some((text.into(), now_ms));
+    }
+
+    /// A notice that lasts only `ms` (shorter than [`NOTICE_MS`]).
+    pub fn set_brief_notice(&mut self, text: impl Into<String>, now_ms: u64, ms: u64) {
+        self.notice = Some((
+            text.into(),
+            now_ms.saturating_sub(NOTICE_MS.saturating_sub(ms)),
+        ));
     }
 
     pub fn notice(&self, now_ms: u64) -> Option<&str> {
