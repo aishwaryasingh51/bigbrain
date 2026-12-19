@@ -1935,8 +1935,16 @@ impl App {
     pub fn input_buf(&self) -> &InputBuf {
         &self.input
     }
+    #[cfg(test)]
+    pub(crate) fn input_buf_mut(&mut self) -> &mut InputBuf {
+        &mut self.input
+    }
     pub fn input_focused(&self) -> bool {
         self.input_focused
+    }
+    #[cfg(test)]
+    pub(crate) fn set_input_focused_for_test(&mut self, focused: bool) {
+        self.input_focused = focused;
     }
     /// One-line error for the input area (`None` when fine).
     pub fn send_error(&self) -> Option<&str> {
@@ -2568,10 +2576,10 @@ mod tests {
         assert_eq!(a.turns().len(), 2);
         let k0 = crate::fx::Obs::of(&a).answer_key;
         assert_ne!(k0, 0);
-        a.step_turn(true);
-        assert_eq!(crate::fx::Obs::of(&a).answer_key, k0, "older turn");
-        a.step_turn(false);
-        assert_eq!(crate::fx::Obs::of(&a).answer_key, k0, "back to newest");
+        a.scroll_by(-10, 3);
+        assert_eq!(crate::fx::Obs::of(&a).answer_key, k0, "scrolled up");
+        a.scroll_by(10, 3);
+        assert_eq!(crate::fx::Obs::of(&a).answer_key, k0, "scrolled back down");
         type_str(&mut a, "third");
         a.on_key_at(key(KeyCode::Enter), 4);
         save(dir.path(), "a3", "third answer", 0);

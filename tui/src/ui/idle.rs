@@ -11,11 +11,22 @@ pub fn draw(f: &mut Frame, app: &App, pal: Pal, area: Rect) {
         Constraint::Length(1),
     ])
     .areas(area);
-    // Brain block + one spacer row + prompt box form one block, centred in `mid`.
+    // Brain block + one spacer row + docked overlays + prompt box form one block, centred in `mid`.
     let mode = mode_for(app, tier, true);
     let state = app.brain_state(mode, true);
+    let prompt_slot = 3.min(mid.height);
+    let dock = dock_rows(
+        app,
+        f.area(),
+        Rect {
+            y: mid.bottom().saturating_sub(prompt_slot),
+            height: prompt_slot,
+            ..mid
+        },
+    );
+    let reserve = prompt_slot + dock;
     let probe = Rect {
-        height: mid.height.saturating_sub(3),
+        height: mid.height.saturating_sub(reserve),
         ..mid
     };
     let m = app.motion_now();
@@ -36,16 +47,17 @@ pub fn draw(f: &mut Frame, app: &App, pal: Pal, area: Rect) {
     } else {
         crate::brain::layout(probe, &state).block.height
     };
-    let spacer = mid.height.saturating_sub(3 + block_h).min(1);
-    let off = mid.height.saturating_sub(block_h + spacer + 3) / 2;
+    let spacer = mid.height.saturating_sub(reserve + block_h).min(1);
+    let off = mid.height.saturating_sub(block_h + spacer + reserve) / 2;
     let stage = Rect {
         y: mid.y + off,
         height: block_h,
         ..mid
     };
+    let prompt_y = stage.bottom() + spacer + dock;
     let prompt = Rect {
-        y: stage.bottom() + spacer,
-        height: 3.min(mid.bottom().saturating_sub(stage.bottom() + spacer)),
+        y: prompt_y,
+        height: prompt_slot.min(mid.bottom().saturating_sub(prompt_y)),
         ..mid
     };
     let lw = app.live_wing(Half::Opus).zip(app.live_wing(Half::Neon));

@@ -528,10 +528,27 @@ pub(crate) fn footer_key_colour() -> Color {
 }
 
 pub(crate) fn footer(f: &mut Frame, pal: Pal, area: Rect, items: &[&str]) {
+    let max_w = usize::from(area.width);
+    if max_w == 0 || items.is_empty() {
+        return;
+    }
+    let sep = " · ";
+    let sep_w = sep.width();
+    let mut fitted: Vec<&str> = Vec::new();
+    let mut used = 0usize;
+    for (i, &it) in items.iter().enumerate() {
+        let iw = it.width();
+        let add = if i == 0 { iw } else { sep_w + iw };
+        if i > 0 && used + add > max_w {
+            break;
+        }
+        fitted.push(it);
+        used += add;
+    }
     let mut spans = Vec::new();
-    for (i, it) in items.iter().enumerate() {
+    for (i, it) in fitted.iter().enumerate() {
         if i > 0 {
-            spans.push(Span::styled(" · ", pal.fg(theme::FAINT)));
+            spans.push(Span::styled(sep, pal.fg(theme::FAINT)));
         }
         let (k, rest) = it.split_once(' ').unwrap_or((it, ""));
         let cap = footer_key_colour();
@@ -708,16 +725,35 @@ pub(crate) fn prompt_box(
         }
         input.set_view_top(top);
         let chars: Vec<char> = input.as_str().chars().collect();
+        let chips = input.chips();
+        let mut chip_style = bold(pal.fg(theme::KEY));
+        if pal.tier != theme::ColorTier::NoColor {
+            chip_style = chip_style.bg(pal.c(theme::CARD));
+        }
         for (i, row) in rows.iter().skip(top).take(vis).enumerate() {
-            let line: String = chars[row.start..row.end].iter().collect();
-            put(
-                f.buffer_mut(),
-                inner,
-                text_x,
-                inner.y + i as u16,
-                &line,
-                styled_text,
-            );
+            let y = inner.y + i as u16;
+            let row_has_chip = chips.iter().any(|c| c.start < row.end && c.end > row.start);
+            if !row_has_chip {
+                let line: String = chars[row.start..row.end].iter().collect();
+                put(f.buffer_mut(), inner, text_x, y, &line, styled_text);
+                continue;
+            }
+            let mut x = text_x;
+            let mut idx = row.start;
+            while idx < row.end {
+                let in_chip = chips.iter().any(|c| idx >= c.start && idx < c.end);
+                let mut end = idx + 1;
+                while end < row.end
+                    && chips.iter().any(|c| end >= c.start && end < c.end) == in_chip
+                {
+                    end += 1;
+                }
+                let seg: String = chars[idx..end].iter().collect();
+                let st = if in_chip { chip_style } else { styled_text };
+                put(f.buffer_mut(), inner, x, y, &seg, st);
+                x = x.saturating_add(seg.width() as u16);
+                idx = end;
+            }
         }
     }
     if focused && !app.peek.open && !app.help_open() && inner.height > 0 {
@@ -1453,5 +1489,109 @@ mod tests {
             assert!(text_b.contains("◆ Neon needs sign-in"), "{text_b}");
             assert!(text_b.contains("^p peek to answer in her pane"), "{text_b}");
         }
+    }
+
+    #[test]
+    fn footer_drops_whole_segments_instead_of_clipping_mid_word() {
+        let pal = Pal {
+            tier: ColorTier::TrueColor,
+            ascii: false,
+        };
+        let items = &[
+            "enter send",
+            "^p peek panes",
+            "^b focus cortex",
+            "herdr linked",
+        ];
+        for width in [40u16, 20u16] {
+            let area = Rect::new(0, 0, width, 1);
+            let mut term =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 1)).unwrap();
+            term.draw(|f| footer(f, pal, area, items)).unwrap();
+            let rendered = row_text(term.backend().buffer(), 0);
+            let trimmed = rendered.trim();
+            assert!(!trimmed.is_empty());
+            for seg in trimmed.split(" · ") {
+                assert!(
+                    items.contains(&seg),
+                    "width {width}: segment {seg:?} was clipped mid-word in {trimmed:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn prompt_box_styles_only_real_chip_spans() {
+        let mut a = App::new(Screen::Idle, 0.0, false, false, ColorTier::TrueColor);
+        a.set_input_focused_for_test(true);
+        let dir = tempfile::tempdir().unwrap();
+        let img = dir.path().join("x.png");
+        std::fs::write(&img, b"png").unwrap();
+        // Insert a real chip via InputBuf, then type literal "[Image #1]"
+        assert!(a.input_buf_mut().insert_chip("[Image #1]", img, true));
+        for ch in " [Image #1]".chars() {
+            a.on_key_at(
+                crossterm::event::KeyEvent::new(
+                    crossterm::event::KeyCode::Char(ch),
+                    crossterm::event::KeyModifiers::NONE,
+                ),
+                1,
+            );
+        }
+        let pal = Pal {
+            tier: ColorTier::TrueColor,
+            ascii: false,
+        };
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 5)).unwrap();
+        term.draw(|f| prompt_box(f, &a, pal, Rect::new(0, 1, 80, 3), "", theme::BORDER))
+            .unwrap();
+        let buf = term.backend().buffer();
+        let row = row_text(buf, 2);
+        let first = row.find("[Image #1]").expect("first chip") as u16;
+        let second = row[usize::from(first) + 10..]
+            .find("[Image #1]")
+            .expect("literal text") as u16
+            + first
+            + 10;
+        assert_eq!(buf[(first, 2)].bg, theme::CARD);
+        assert_eq!(buf[(first, 2)].fg, theme::KEY);
+        assert_eq!(buf[(second, 2)].bg, theme::FILL);
+        assert_eq!(buf[(second, 2)].fg, theme::TEXT);
+    }
+
+    #[test]
+    fn thinking_dock_reserves_space_for_queue_strip_and_approval_bar() {
+        use crate::telemetry::{Event, Half};
+        let mut a = live_app(
+            Screen::Thinking,
+            false,
+            vec![
+                Event::Working { half: Half::Opus },
+                Event::Working { half: Half::Neon },
+            ],
+        );
+        let area = Rect::new(0, 0, 140, 40);
+        let prompt = Rect::new(0, 35, 140, 3);
+        let base_dock = dock_rows(&a, area, prompt);
+        assert_eq!(base_dock, 0, "demo app without chat/approval has no dock");
+
+        a.approvals.on_event(
+            &Event::ApprovalNeeded {
+                half: Half::Opus,
+                cmd: "echo hi".into(),
+            },
+            1,
+        );
+        let with_approval = dock_rows(&a, area, prompt);
+        assert_eq!(with_approval, 3, "approval card adds 3 rows to dock");
+        let now = Instant::now();
+        let buf = render_at(&a, 140, 40, now);
+        let dock_top = a.ui_layout().dock_top.expect("approval bar sets dock_top");
+        assert!(
+            dock_top <= prompt.y - 3,
+            "approval bar top {dock_top} should be at or above prompt.y - 3 ({})",
+            prompt.y - 3
+        );
+        assert!(all_text(&buf).contains("echo hi"));
     }
 }

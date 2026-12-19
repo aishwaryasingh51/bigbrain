@@ -99,6 +99,12 @@ pub fn draw(f: &mut Frame, app: &App, pal: Pal, area: Rect) {
         );
     }
 
+    let stage = Rect {
+        height: stage
+            .height
+            .saturating_sub(dock_rows(app, f.area(), prompt)),
+        ..stage
+    };
     if tier == SizeTier::Ultra {
         ultra_header(f, pal, stage);
         ultra_honest_banner(f, app, pal, stage);
