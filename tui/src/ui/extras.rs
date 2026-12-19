@@ -72,7 +72,19 @@ const HELP_KEY_W: usize = 24;
 const HELP: &[(&str, &str)] = &[
     ("Chat box", ""),
     ("Enter", "send"),
-    ("Alt/Shift+Enter, ^j", "new line"),
+    (
+        "Alt/Shift+Enter, ^j",
+        "new line (Alt+Enter while working: steer now)",
+    ),
+    (
+        "/ , @",
+        "commands menu, file picker (Up/Down, Enter or Tab, Esc)",
+    ),
+    (
+        "Esc Esc, ^x",
+        "stop both halves while working, unqueue the last",
+    ),
+    ("While working", "Enter queues; it sends when both are idle"),
     (
         "Alt/^ + arrows, ^w, ^k",
         "word jump, delete word, kill to end",
@@ -88,6 +100,7 @@ const HELP: &[(&str, &str)] = &[
     ("Up/Down, Home/End", "scroll"),
     ("1 2 3, Space", "screens, pause"),
     ("Tab", "expand the split"),
+    ("c, x", "copy the message, unqueue the last"),
     ("^p, ^b", "peek panes, cortex size"),
     ("q, Q Q, ^c", "detach, stop the pair, quit now"),
     ("Mouse", ""),

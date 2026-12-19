@@ -154,12 +154,31 @@ pub fn draw(f: &mut Frame, app: &App, pal: Pal, area: Rect) {
         app,
         pal,
         prompt,
-        "Type to steer or interrupt...",
+        if app.chat.is_some() {
+            "Type to queue a follow-up · Alt+Enter steers now · Esc Esc stops"
+        } else {
+            "Type to steer or interrupt..."
+        },
         theme::IRIS,
     );
     let limbs = app.limb_text().unwrap_or_else(|| "3 limbs".into());
     let link = if no_pair { "no pair" } else { "herdr linked" };
-    footer_for(f, app, pal, foot, &["enter steer", &limbs, "^p peek", link]);
+    footer_for(
+        f,
+        app,
+        pal,
+        foot,
+        &[
+            if app.chat.is_some() {
+                "enter queue"
+            } else {
+                "enter steer"
+            },
+            &limbs,
+            "^p peek",
+            link,
+        ],
+    );
 }
 
 /// The Idle wordmark dissolving upward as the screen changes to Thinking: the

@@ -2,9 +2,11 @@
 
 use crate::approval::{ApprovalJob, ApprovalResult, ApprovalState, BarAction, KeyUse};
 use crate::brain::{BrainMode, BrainState, Limb, Pool, RenderCaps, Spark, SparkDir};
+use crate::composer::{Composer, Popup, PopupKind};
 use crate::input::InputBuf;
 use crate::motion::{self, ease_in_out_cubic, ease_out_cubic, in_flight, progress};
 use crate::peek::{PEEK_PAGE, PeekJob, PeekResult, PeekState};
+use crate::slash;
 use crate::telemetry::answer::{AnswerDoc, load_answer};
 use crate::telemetry::{Envelope, Event, Half, reducer::Reducer, sanitize_summary};
 use crate::theme::ColorTier;
@@ -52,8 +54,20 @@ const TURN_PROMPT_MAX: usize = 400;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Outgoing {
     pub text: String,
-    /// Sent while the halves were already thinking.
+    /// Sent while the halves were already thinking (Alt+Enter, steer now).
     pub steer: bool,
+    /// Where it goes.
+    pub dest: Dest,
+}
+
+/// Where an outgoing message is delivered.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Dest {
+    /// The relay (Opus) with the Big Brain footer: a normal chat message.
+    #[default]
+    Relay,
+    /// One half's pane, exactly as typed (slash commands).
+    Raw(Half),
 }
 
 /// Where chat messages go and where answers are read from.
@@ -284,6 +298,14 @@ pub struct UiLayout {
     /// Top row of what is docked at the bottom (chat box, approval bar).
     pub dock_top: Option<u16>,
     pub bar: Option<BarHits>,
+    /// The queue / stop strip above the chat box (zero-size when hidden).
+    pub strip: Rect,
+    /// The Stop button inside the strip.
+    pub stop: Rect,
+    /// Queued messages drawn in the strip, one per row under its first row.
+    pub strip_items: u16,
+    /// The popup menu (slash commands, `@` files); zero-size when hidden.
+    pub popup: Rect,
 }
 
 impl UiLayout {
@@ -350,6 +372,8 @@ pub struct App {
     new_below: bool,
     send_error: Option<String>,
     outbox: Vec<Outgoing>,
+    /// Popup menu, message queue and interrupt timer (see `composer.rs`).
+    pub cx: Composer,
     turns: Vec<Turn>,
     /// Rows scrolled down; `usize::MAX` means the bottom (resolved after the next draw).
     scroll: usize,
@@ -397,6 +421,7 @@ impl App {
             new_below: false,
             send_error: None,
             outbox: Vec::new(),
+            cx: Composer::default(),
             turns: Vec::new(),
             scroll: 0,
             reveal_start_ms: None,
@@ -450,6 +475,7 @@ impl App {
             }
         }
         self.track_wings(now_ms);
+        self.pump_queue(now_ms);
     }
 
     /// Live wing text `(line1, line2)` for a half, if telemetry is attached.
@@ -789,6 +815,18 @@ impl App {
             self.help_open = false;
             return;
         }
+        // Esc twice within a second while the halves work: interrupt them both
+        // (never quits). Not while an approval waits: there Esc has its own job.
+        if key.code == KeyCode::Esc && !ctrl && !alt {
+            if self.brains_working() && self.approvals.head().is_none() {
+                if self.cx.esc_pressed(now) {
+                    self.interrupt(now_ms);
+                    return;
+                }
+            } else {
+                self.cx.forget_esc();
+            }
+        }
         // Approvals: Alt+A/D/P always; Esc focuses the bar, then plain a/d/p.
         // Typing in the chat box can never answer one.
         match self.approvals.on_key(&key, self.input_focused, now_ms) {
@@ -827,15 +865,24 @@ impl App {
     fn on_input_key(&mut self, key: KeyEvent, ctrl: bool, alt: bool, now_ms: u64) {
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         let word = ctrl || alt;
+        if !ctrl && !alt && self.on_popup_key(key.code) {
+            return;
+        }
+        if !matches!(key.code, KeyCode::Up | KeyCode::Down) {
+            self.cx.sel = 0;
+        }
         match key.code {
             KeyCode::Esc => self.input_focused = false,
+            // Alt+Enter while the halves work: steer now. Idle: a newline, as ever.
+            KeyCode::Enter if alt && self.brains_working() => self.submit(now_ms, true),
             KeyCode::Enter => {
                 if alt || shift {
                     self.type_char('\n');
                 } else {
-                    self.submit(now_ms);
+                    self.submit(now_ms, false);
                 }
             }
+            KeyCode::Char('x') if ctrl => self.unqueue_last(),
             KeyCode::Char('j') if ctrl => self.type_char('\n'),
             KeyCode::Char('a') if ctrl => self.input.home(),
             KeyCode::Char('e') if ctrl => self.input.end(),
@@ -887,6 +934,7 @@ impl App {
             KeyCode::Char(' ') => self.paused = !self.paused,
             KeyCode::Char('?') => self.help_open = true,
             KeyCode::Enter | KeyCode::Char('i') => self.input_focused = true,
+            KeyCode::Char('x') => self.unqueue_last(),
             KeyCode::Up => self.scroll_by(-1, now_ms),
             KeyCode::Down => self.scroll_by(1, now_ms),
             KeyCode::Home => self.scroll = 0,
@@ -1076,6 +1124,29 @@ impl App {
                 return;
             }
         }
+        if l.popup.width > 0 && hit(l.popup) {
+            let start = crate::composer::window_start(
+                self.cx.sel,
+                self.popup().map_or(0, |p| p.items.len()),
+                usize::from(l.popup.height),
+            );
+            self.pick_popup(start + usize::from(y - l.popup.y));
+            self.input_focused = true;
+            return;
+        }
+        if l.stop.width > 0 && hit(l.stop) {
+            self.interrupt(now_ms);
+            return;
+        }
+        if l.strip.width > 0 && hit(l.strip) {
+            // Rows under the first one are the queued messages; the right-hand
+            // cells of a row are its remove mark.
+            let row = usize::from(y - l.strip.y);
+            if row >= 1 && row <= usize::from(l.strip_items) && x + 4 >= l.strip.right() {
+                self.cx.queue.remove(row - 1);
+            }
+            return;
+        }
         if hit(l.chat) {
             self.input_focused = true;
             let t = l.input_text;
@@ -1106,16 +1177,40 @@ impl App {
             .then_some("pasted text trimmed to the limit");
     }
 
-    /// Send the input: optimistic echo, move to Thinking, queue it for the relay.
-    fn submit(&mut self, now_ms: u64) {
+    /// Send the input: a slash command runs at once; a message while the
+    /// halves work waits in the queue (or steers with `steer_now`); otherwise
+    /// it is echoed, the screen moves to Thinking and it goes to the relay.
+    fn submit(&mut self, now_ms: u64, steer_now: bool) {
         let text = self.input.as_str().trim().to_string();
         if text.is_empty() {
+            return;
+        }
+        if slash::is_command(&text) {
+            self.input.remember(&text);
+            self.input.clear();
+            self.send_error = None;
+            self.run_slash(&text, now_ms);
+            return;
+        }
+        if self.chat.is_some() && !steer_now && self.brains_working() {
+            if self.cx.enqueue(text.clone()) {
+                self.input.remember(&text);
+                self.input.clear();
+                self.send_error = None;
+                self.cx.set_notice("queued", now_ms);
+            } else {
+                self.cx.set_notice("queue is full", now_ms);
+            }
             return;
         }
         self.input.remember(&text);
         self.input.clear();
         self.send_error = None;
-        let steer = self.screen == Screen::Thinking;
+        self.send_message(text, steer_now, now_ms);
+    }
+
+    /// Echo `text` as a new turn and queue it for the relay.
+    fn send_message(&mut self, text: String, steer: bool, now_ms: u64) {
         let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
         let gist = sanitize_summary(first, 80);
         // The user's own words (one line, capped), not the relay's rewording.
@@ -1132,7 +1227,11 @@ impl App {
         self.set_expanded(false, now_ms);
         self.mo.send_start = Some(now_ms);
         if self.chat.is_some() {
-            self.outbox.push(Outgoing { text, steer });
+            self.outbox.push(Outgoing {
+                text,
+                steer,
+                dest: Dest::Relay,
+            });
         }
         if let Some(r) = self.live.as_mut() {
             r.begin_turn();
@@ -1151,6 +1250,145 @@ impl App {
             self.set_screen(Screen::Thinking, now_ms);
         }
         self.track_wings(now_ms);
+    }
+
+    // -- slash commands, popup, queue, interrupt -------------------------------
+
+    /// True while either half is working on a turn.
+    pub fn brains_working(&self) -> bool {
+        self.live.as_ref().is_some_and(|r| r.any_working())
+    }
+
+    /// Messages waiting for the halves to go idle.
+    pub fn queued(&self) -> &[String] {
+        &self.cx.queue
+    }
+
+    /// A short dynamic notice (queued, stopped, unknown command...).
+    pub fn notice_at(&self, now_ms: u64) -> Option<&str> {
+        self.cx.notice(now_ms)
+    }
+
+    /// The popup menu for the input as it is now.
+    pub fn popup(&self) -> Option<Popup> {
+        if !self.input_focused {
+            return None;
+        }
+        self.cx.popup(&self.input)
+    }
+
+    /// Popup keys: Up/Down move, Enter/Tab pick, Esc closes. True when handled.
+    fn on_popup_key(&mut self, code: KeyCode) -> bool {
+        let Some(p) = self.popup() else { return false };
+        match code {
+            KeyCode::Up => self.cx.move_sel(-1, p.items.len()),
+            KeyCode::Down => self.cx.move_sel(1, p.items.len()),
+            KeyCode::Enter | KeyCode::Tab => self.pick_popup(self.cx.sel),
+            KeyCode::Esc => self.cx.dismiss(self.input.as_str()),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Put popup row `idx` in the box in place of what was typed.
+    fn pick_popup(&mut self, idx: usize) {
+        let Some(p) = self.popup() else { return };
+        let Some(item) = p.items.get(idx.min(p.items.len().saturating_sub(1))) else {
+            return;
+        };
+        let cursor = self.input.cursor();
+        self.input.set_cursor(cursor.max(p.from));
+        for _ in p.from..cursor {
+            self.input.backspace();
+        }
+        self.input.insert_str(&item.insert);
+        self.cx.sel = 0;
+        // A picked file may be the end of the word: nothing else pops up.
+        if p.kind == PopupKind::Mention && item.insert.ends_with(' ') {
+            self.cx.dismiss(self.input.as_str());
+        }
+    }
+
+    /// Run a submitted slash command (see `slash.rs` for the routing table).
+    fn run_slash(&mut self, text: &str, now_ms: u64) {
+        match slash::route(text) {
+            slash::Route::Local(slash::Local::Help) => self.help_open = true,
+            slash::Route::Local(slash::Local::Quit) => {
+                self.request_exit(ExitMode::Detach, false, self.now)
+            }
+            slash::Route::Local(slash::Local::Cls) => self.clear_view(),
+            slash::Route::Notice(n) => self.cx.set_notice(n, now_ms),
+            slash::Route::Send { sends, notice } => {
+                if self.chat.is_none() {
+                    self.cx.set_notice("chat is off: nothing sent", now_ms);
+                    return;
+                }
+                if text.trim().eq_ignore_ascii_case("/clear")
+                    || text.trim().to_ascii_lowercase().starts_with("/clear ")
+                {
+                    self.clear_view();
+                }
+                for (half, t) in sends {
+                    self.outbox.push(Outgoing {
+                        text: t,
+                        steer: false,
+                        dest: Dest::Raw(half),
+                    });
+                }
+                if let Some(n) = notice {
+                    self.cx.set_notice(n, now_ms);
+                }
+            }
+        }
+    }
+
+    /// Forget the transcript on screen (not the halves).
+    fn clear_view(&mut self) {
+        self.turns.clear();
+        self.view_back = 0;
+        self.scroll = 0;
+        self.new_below = false;
+    }
+
+    /// Stop both halves' active turn (never quits the TUI).
+    pub fn interrupt(&mut self, now_ms: u64) {
+        if self.chat.is_none() || !self.brains_working() {
+            return;
+        }
+        self.cx.interrupts += 1;
+        self.cx.forget_esc();
+        if let Some(r) = self.live.as_mut() {
+            for half in [Half::Opus, Half::Neon] {
+                r.apply(&Envelope {
+                    ts_ms: now_ms,
+                    event: Event::Idle { half },
+                });
+            }
+        }
+        self.cx.set_notice("stopped", now_ms);
+        self.sync_live(now_ms);
+    }
+
+    /// Interrupts asked for since the last call (the event loop presses the keys).
+    pub fn take_interrupts(&mut self) -> u32 {
+        std::mem::take(&mut self.cx.interrupts)
+    }
+
+    /// Remove the newest queued message.
+    fn unqueue_last(&mut self) {
+        self.cx.queue.pop();
+    }
+
+    /// Deliver the oldest queued message once both halves are idle.
+    fn pump_queue(&mut self, now_ms: u64) {
+        if self.cx.queue.is_empty() || self.chat.is_none() || self.live.is_none() {
+            return;
+        }
+        if self.brains_working() || self.exiting.is_some() {
+            return;
+        }
+        let text = self.cx.queue.remove(0);
+        self.send_message(text, false, now_ms);
     }
 
     /// Toggle the in-TUI Peek overlay (`^p`).
@@ -1293,6 +1531,7 @@ impl App {
             self.on_answer_ready(id, gist, *disagreement_count, env.ts_ms, now_ms);
         }
         self.track_wings(now_ms);
+        self.pump_queue(now_ms);
     }
 
     /// Start collecting sound cues from live telemetry (sound is on).
@@ -1899,13 +2138,15 @@ mod tests {
             out,
             vec![Outgoing {
                 text: "build it".into(),
-                steer: false
+                steer: false,
+                dest: Dest::Relay
             }]
         );
-        // Enter while Thinking steers.
+        // The halves are working now: a plain Enter queues instead of sending.
         type_str(&mut a, "use rust");
         a.on_key_at(key(KeyCode::Enter), 6);
-        assert!(a.take_outbox()[0].steer);
+        assert!(a.take_outbox().is_empty());
+        assert_eq!(a.queued(), ["use rust".to_string()]);
         // Empty Enter sends nothing.
         a.on_key_at(key(KeyCode::Enter), 7);
         assert!(a.take_outbox().is_empty());
@@ -2523,5 +2764,191 @@ mod tests {
 
         a.on_key_at(key(KeyCode::Esc), 250);
         assert!(!a.peek.open);
+    }
+
+    fn alt_enter() -> KeyEvent {
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT)
+    }
+
+    fn idle_both(a: &mut App, ms: u64) {
+        for half in [Half::Opus, Half::Neon] {
+            a.on_telemetry_at(
+                &Envelope {
+                    ts_ms: ms,
+                    event: Event::Idle { half },
+                },
+                ms,
+            );
+        }
+    }
+
+    #[test]
+    fn queued_message_is_delivered_in_order_when_both_halves_idle() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = chat_app(dir.path());
+        type_str(&mut a, "first");
+        a.on_key_at(key(KeyCode::Enter), 1);
+        a.take_outbox();
+        for (i, m) in ["second", "third"].iter().enumerate() {
+            type_str(&mut a, m);
+            a.on_key_at(key(KeyCode::Enter), 2 + i as u64);
+        }
+        assert_eq!(a.queued().len(), 2);
+        assert!(a.take_outbox().is_empty());
+        idle_both(&mut a, 10);
+        let out = a.take_outbox();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].text, "second");
+        assert_eq!(a.queued(), ["third".to_string()]);
+        // The delivered one makes the halves work again, so "third" keeps waiting.
+        assert!(a.brains_working());
+        idle_both(&mut a, 20);
+        assert_eq!(a.take_outbox()[0].text, "third");
+        assert!(a.queued().is_empty());
+    }
+
+    #[test]
+    fn alt_enter_steers_now_and_ctrl_x_unqueues() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = chat_app(dir.path());
+        type_str(&mut a, "go");
+        a.on_key_at(key(KeyCode::Enter), 1);
+        a.take_outbox();
+        type_str(&mut a, "wait, use rust");
+        a.on_key_at(alt_enter(), 2);
+        let out = a.take_outbox();
+        assert!(out[0].steer && out[0].dest == Dest::Relay);
+        assert!(a.queued().is_empty());
+        type_str(&mut a, "later");
+        a.on_key_at(key(KeyCode::Enter), 3);
+        assert_eq!(a.queued().len(), 1);
+        a.on_key_at(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL), 4);
+        assert!(a.queued().is_empty());
+    }
+
+    #[test]
+    fn idle_alt_enter_is_still_a_newline() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = chat_app(dir.path());
+        type_str(&mut a, "a");
+        a.on_key_at(alt_enter(), 1);
+        type_str(&mut a, "b");
+        assert_eq!(a.input(), "a\nb");
+        assert!(a.take_outbox().is_empty());
+    }
+
+    #[test]
+    fn double_esc_interrupts_while_working_and_never_quits() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = chat_app(dir.path());
+        type_str(&mut a, "go");
+        a.on_key_at(key(KeyCode::Enter), 1);
+        a.take_outbox();
+        let t0 = Instant::now();
+        a.on_key_when(key(KeyCode::Esc), 2, t0);
+        assert!(!a.input_focused(), "first Esc blurs as before");
+        assert_eq!(a.take_interrupts(), 0);
+        a.on_key_when(key(KeyCode::Esc), 3, t0 + Duration::from_millis(400));
+        assert_eq!(a.take_interrupts(), 1);
+        assert!(!a.brains_working());
+        assert!(!a.quit);
+        assert_eq!(a.notice_at(3), Some("stopped"));
+    }
+
+    #[test]
+    fn slow_double_esc_or_idle_halves_do_not_interrupt() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = chat_app(dir.path());
+        let t0 = Instant::now();
+        a.on_key_when(key(KeyCode::Esc), 1, t0);
+        a.on_key_when(key(KeyCode::Esc), 2, t0 + Duration::from_millis(100));
+        assert_eq!(a.take_interrupts(), 0);
+        type_str(&mut a, "x");
+        a.on_key_at(key(KeyCode::Enter), 3);
+        a.on_key_when(key(KeyCode::Esc), 4, t0 + Duration::from_secs(10));
+        a.on_key_when(key(KeyCode::Esc), 5, t0 + Duration::from_secs(12));
+        assert_eq!(a.take_interrupts(), 0);
+    }
+
+    #[test]
+    fn slash_commands_route_without_touching_the_chat_turns() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = chat_app(dir.path());
+        type_str(&mut a, "/usage");
+        a.on_key_at(key(KeyCode::Enter), 1);
+        let out = a.take_outbox();
+        assert_eq!(
+            out.iter()
+                .map(|o| (o.dest, o.text.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                (Dest::Raw(Half::Opus), "/usage"),
+                (Dest::Raw(Half::Neon), "/quota")
+            ]
+        );
+        assert!(a.turns().is_empty() && a.screen == Screen::Idle);
+        type_str(&mut a, "/frob");
+        a.on_key_at(key(KeyCode::Enter), 2);
+        assert!(a.take_outbox().is_empty());
+        assert!(a.notice_at(2).unwrap().contains("nothing sent"));
+        type_str(&mut a, "/help");
+        a.on_key_at(key(KeyCode::Enter), 3);
+        assert!(a.help_open());
+    }
+
+    #[test]
+    fn cls_clears_the_view_only_and_clear_also_sends() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = chat_app(dir.path());
+        type_str(&mut a, "hi");
+        a.on_key_at(key(KeyCode::Enter), 1);
+        a.take_outbox();
+        idle_both(&mut a, 5);
+        type_str(&mut a, "/cls");
+        a.on_key_at(key(KeyCode::Enter), 6);
+        assert!(a.turns().is_empty() && a.take_outbox().is_empty());
+        type_str(&mut a, "again");
+        a.on_key_at(key(KeyCode::Enter), 7);
+        a.take_outbox();
+        idle_both(&mut a, 8);
+        type_str(&mut a, "/clear");
+        a.on_key_at(key(KeyCode::Enter), 9);
+        assert!(a.turns().is_empty());
+        let out = a.take_outbox();
+        assert_eq!(out.len(), 1, "agy not verified yet: Claude only");
+        assert_eq!(out[0].dest, Dest::Raw(Half::Opus));
+    }
+
+    #[test]
+    fn slash_menu_picks_with_keys_and_closes_with_esc() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = chat_app(dir.path());
+        type_str(&mut a, "/co");
+        assert_eq!(a.popup().unwrap().items.len(), 3);
+        a.on_key_at(key(KeyCode::Down), 1);
+        a.on_key_at(key(KeyCode::Tab), 2);
+        assert_eq!(a.input(), "/cost");
+        assert!(a.popup().is_none(), "exact match: Enter would send");
+        a.input.set("/c");
+        a.on_key_at(key(KeyCode::Esc), 3);
+        assert!(a.input_focused(), "Esc closes the menu first");
+        assert!(a.popup().is_none());
+        a.on_key_at(key(KeyCode::Esc), 4);
+        assert!(!a.input_focused());
+    }
+
+    #[test]
+    fn at_menu_inserts_the_picked_path_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = chat_app(dir.path());
+        a.cx.files
+            .set(vec!["src/app.rs".into(), "docs/my notes.md".into()]);
+        type_str(&mut a, "read @notes now");
+        for _ in 0..4 {
+            a.on_key_at(key(KeyCode::Left), 1);
+        }
+        assert_eq!(a.popup().unwrap().items[0].label, "my notes.md");
+        a.on_key_at(key(KeyCode::Enter), 2);
+        assert_eq!(a.input(), "read @\"docs/my notes.md\"  now");
     }
 }

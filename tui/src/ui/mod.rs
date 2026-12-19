@@ -5,6 +5,7 @@ mod approval_bar;
 mod extras;
 mod idle;
 pub mod peek;
+mod strip;
 mod thinking;
 
 use crate::app::{App, ExitMode, Screen, UiLayout};
@@ -596,16 +597,29 @@ fn box_extra(app: &App, screen: Rect, area: Rect) -> u16 {
     }
 }
 
-/// Rows docked above the chat box's slot: its growth plus the approval bar.
-/// Screens with a transcript shrink it by this much so nothing is hidden.
+/// Rows of the stop/queue strip between the chat box and the approval bar.
+fn strip_rows(app: &App, screen: Rect, area: Rect, extra: u16) -> u16 {
+    if screen.height < strip::min_screen_h() || app.chat.is_none() {
+        return 0;
+    }
+    strip::rows(app, area.y.saturating_sub(extra + screen.y))
+}
+
+/// Rows docked above the chat box's slot: its growth, the stop/queue strip and
+/// the approval bar. Screens with a transcript shrink it by this much so
+/// nothing is hidden.
 pub(crate) fn dock_rows(app: &App, screen: Rect, area: Rect) -> u16 {
     let extra = box_extra(app, screen, area);
+    let strip = strip_rows(app, screen, area, extra);
     let bar = if app.approvals.head().is_some() {
-        approval_bar::bar_height(area.y.saturating_sub(extra + screen.y), box_width(area))
+        approval_bar::bar_height(
+            area.y.saturating_sub(extra + strip + screen.y),
+            box_width(area),
+        )
     } else {
         0
     };
-    extra + bar
+    extra + strip + bar
 }
 
 pub(crate) fn prompt_box(
@@ -649,7 +663,18 @@ pub(crate) fn prompt_box(
     let inner = block.inner(r);
     f.render_widget(Clear, r);
     f.render_widget(block, r);
-    approval_bar::draw(f, app, pal, r);
+    let strip_h = strip_rows(app, screen, area, extra);
+    if strip_h > 0 {
+        let sr = Rect::new(r.x, r.y - strip_h, r.width, strip_h);
+        strip::draw_strip(f, app, pal, sr);
+        app.record_layout(|l| l.dock_top = Some(l.dock_top.map_or(sr.y, |t| t.min(sr.y))));
+    }
+    approval_bar::draw(
+        f,
+        app,
+        pal,
+        Rect::new(r.x, r.y - strip_h, r.width, r.height),
+    );
     let m = app.motion_now();
     if r.height >= 3 && m.border_sweep < 1.0 {
         border_sweep(f.buffer_mut(), r, pal, accent, m.border_sweep);
@@ -677,8 +702,7 @@ pub(crate) fn prompt_box(
     if input.as_str().trim().is_empty() {
         let (text, col) = match app.send_error() {
             Some(e) if r.height < 3 => (e, theme::WARNING),
-            // With chat enabled the placeholder is always the same invitation.
-            _ if app.chat.is_some() => ("Ask Big Brain…", theme::MUTED),
+            // Each screen brings its own placeholder.
             _ => (placeholder, theme::MUTED),
         };
         put(
@@ -727,7 +751,11 @@ pub(crate) fn prompt_box(
         let note = app
             .send_error()
             .map(|e| (e, theme::WARNING))
-            .or_else(|| app.input_note().map(|n| (n, theme::WARNING)));
+            .or_else(|| app.input_note().map(|n| (n, theme::WARNING)))
+            .or_else(|| {
+                app.notice_at(crate::telemetry::now_ms())
+                    .map(|n| (n, theme::KEY))
+            });
         if let Some((e, col)) = note {
             let msg = format!(" {} ", trunc(e, usize::from(r.width).saturating_sub(6)));
             let x = r.right().saturating_sub(msg.width() as u16 + 2);
@@ -759,6 +787,7 @@ pub(crate) fn prompt_box(
             );
         }
     }
+    strip::draw_popup(f, app, pal, r);
 }
 
 /// Orange -> iris -> blue by position along the border (`t` 0..1).

@@ -335,9 +335,12 @@ fn prompt_mark_and_you_label_have_one_cell_of_padding() {
     deliver(&mut a, dir.path(), "a1", "an answer", 1000);
     let s = draw(&mut a, 100, 30);
     // The chat box: border, one space, then the mark.
-    let box_line = s.lines().find(|l| l.contains("Ask Big Brain")).unwrap();
+    let box_line = s
+        .lines()
+        .find(|l| l.contains("Follow up or press"))
+        .unwrap();
     assert!(
-        box_line.contains("│ ❯ Ask Big Brain"),
+        box_line.contains("│ ❯ Follow up or press"),
         "box line: {box_line:?}"
     );
     // The user bubble: border, one space, then "you".
