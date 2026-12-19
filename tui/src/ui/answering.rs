@@ -1167,6 +1167,150 @@ struct VBlock<'a> {
     kind: BlockKind<'a>,
 }
 
+const TURN_CACHE_MAX_ENTRIES: usize = 512;
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+fn pal_cache_key(pal: Pal) -> (u8, bool) {
+    let tier = match pal.tier {
+        theme::ColorTier::TrueColor => 0,
+        theme::ColorTier::Color256 => 1,
+        theme::ColorTier::Ansi16 => 2,
+        theme::ColorTier::NoColor => 3,
+    };
+    (tier, pal.ascii)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct TurnFingerprint {
+    prompt_len: usize,
+    prompt_hash: u64,
+    answer_id_hash: u64,
+    answer_body_len: usize,
+    answer_body_hash: u64,
+    disagreements_len: usize,
+    expanded: bool,
+    is_last: bool,
+    revealed_chars: Option<usize>,
+}
+
+impl TurnFingerprint {
+    fn for_turn(turn: &crate::app::Turn, is_last: bool, revealing: bool, reveal_n: usize) -> Self {
+        let prompt_src = if !turn.prompt.is_empty() {
+            turn.prompt.as_str()
+        } else if let Some(doc) = &turn.answer {
+            doc.prompt.as_str()
+        } else {
+            ""
+        };
+        let (answer_id_hash, answer_body_len, answer_body_hash, disagreements_len) =
+            match &turn.answer {
+                Some(doc) => (
+                    fnv1a_64(doc.id.as_bytes()),
+                    doc.markdown.len(),
+                    fnv1a_64(doc.markdown.as_bytes()),
+                    doc.disagreements.len(),
+                ),
+                None => (0, 0, 0, 0),
+            };
+        Self {
+            prompt_len: prompt_src.len(),
+            prompt_hash: fnv1a_64(prompt_src.as_bytes()),
+            answer_id_hash,
+            answer_body_len,
+            answer_body_hash,
+            disagreements_len,
+            expanded: turn.expanded,
+            is_last,
+            revealed_chars: if is_last && revealing {
+                Some(reveal_n)
+            } else {
+                None
+            },
+        }
+    }
+}
+
+struct CachedTurnRows {
+    prompt_lines: Vec<String>,
+    answer_rows: Vec<MdRow>,
+}
+
+struct TurnRowCache {
+    width: u16,
+    pal_key: (u8, bool),
+    entries: std::collections::HashMap<TurnFingerprint, CachedTurnRows>,
+    #[cfg(test)]
+    hits: usize,
+    #[cfg(test)]
+    misses: usize,
+}
+
+impl TurnRowCache {
+    fn new() -> Self {
+        Self {
+            width: 0,
+            pal_key: (0, false),
+            entries: std::collections::HashMap::new(),
+            #[cfg(test)]
+            hits: 0,
+            #[cfg(test)]
+            misses: 0,
+        }
+    }
+
+    fn get_or_build(
+        &mut self,
+        tw: u16,
+        pal: Pal,
+        fp: TurnFingerprint,
+        build: impl FnOnce() -> CachedTurnRows,
+    ) -> (Vec<String>, Vec<MdRow>) {
+        let pal_key = pal_cache_key(pal);
+        if self.width != tw
+            || self.pal_key != pal_key
+            || self.entries.len() > TURN_CACHE_MAX_ENTRIES
+        {
+            self.entries.clear();
+            self.width = tw;
+            self.pal_key = pal_key;
+        }
+        if let Some(cached) = self.entries.get(&fp) {
+            #[cfg(test)]
+            {
+                self.hits += 1;
+            }
+            return (cached.prompt_lines.clone(), cached.answer_rows.clone());
+        }
+        #[cfg(test)]
+        {
+            self.misses += 1;
+        }
+        let built = build();
+        let out = (built.prompt_lines.clone(), built.answer_rows.clone());
+        self.entries.insert(fp, built);
+        out
+    }
+
+    #[cfg(test)]
+    fn reset_stats(&mut self) {
+        self.hits = 0;
+        self.misses = 0;
+    }
+}
+
+thread_local! {
+    static TURN_ROW_CACHE: std::cell::RefCell<TurnRowCache> =
+        std::cell::RefCell::new(TurnRowCache::new());
+}
+
 /// Render a continuous chronological stacked transcript of all turns, slicing
 /// only rows in `scroll..scroll + view_h` into the Ratatui buffer.
 #[allow(clippy::too_many_arguments)]
@@ -1203,15 +1347,52 @@ fn draw_stacked_turns(
 
     for (turn_idx, turn) in turns.iter().enumerate() {
         let is_last = turn_idx + 1 == n_turns;
-        let raw_prompt = if !turn.prompt.is_empty() {
-            strip_escapes(&turn.prompt)
-        } else if let Some(doc) = &turn.answer {
-            strip_escapes(&doc.prompt)
+        let revealing = turn.answer.is_some() && is_last && app.reveal_in_progress(now_ms);
+        let reveal_n = if revealing {
+            app.revealed_chars(now_ms)
         } else {
-            String::new()
+            0
         };
-        let cleaned = crate::telemetry::footer::clean_prompt(&raw_prompt);
-        let wrapped = wrap_prompt_lines(&cleaned, prompt_inner_w);
+        let fp = TurnFingerprint::for_turn(turn, is_last, revealing, reveal_n);
+        let (wrapped, mut rows) = TURN_ROW_CACHE.with(|cache| {
+            cache.borrow_mut().get_or_build(tw, pal, fp, || {
+                let raw_prompt = if !turn.prompt.is_empty() {
+                    strip_escapes(&turn.prompt)
+                } else if let Some(doc) = &turn.answer {
+                    strip_escapes(&doc.prompt)
+                } else {
+                    String::new()
+                };
+                let cleaned = crate::telemetry::footer::clean_prompt(&raw_prompt);
+                let prompt_lines = wrap_prompt_lines(&cleaned, prompt_inner_w);
+                let answer_rows = if let Some(doc) = &turn.answer {
+                    let clean_md = if doc
+                        .markdown
+                        .bytes()
+                        .any(|b| b == 0x1b || (b < 0x20 && b != b'\n' && b != b'\t'))
+                    {
+                        strip_escapes(&doc.markdown)
+                    } else {
+                        doc.markdown.clone()
+                    };
+                    let shown_md = if revealing {
+                        match clean_md.char_indices().nth(reveal_n) {
+                            Some((idx, _)) => &clean_md[..idx],
+                            None => &clean_md,
+                        }
+                    } else {
+                        &clean_md
+                    };
+                    render_markdown(shown_md, pal, body_w)
+                } else {
+                    Vec::new()
+                };
+                CachedTurnRows {
+                    prompt_lines,
+                    answer_rows,
+                }
+            })
+        });
         let bubble_h = wrapped.len() + 2;
         push(
             &mut blocks,
@@ -1221,26 +1402,6 @@ fn draw_stacked_turns(
         );
 
         if let Some(doc) = &turn.answer {
-            let clean_md = if doc
-                .markdown
-                .bytes()
-                .any(|b| b == 0x1b || (b < 0x20 && b != b'\n' && b != b'\t'))
-            {
-                strip_escapes(&doc.markdown)
-            } else {
-                doc.markdown.clone()
-            };
-            let revealing = is_last && app.reveal_in_progress(now_ms);
-            let shown_md = if is_last {
-                let reveal_n = app.revealed_chars(now_ms);
-                match clean_md.char_indices().nth(reveal_n) {
-                    Some((idx, _)) => &clean_md[..idx],
-                    None => &clean_md,
-                }
-            } else {
-                &clean_md
-            };
-            let mut rows = render_markdown(shown_md, pal, body_w);
             if revealing {
                 let caret_col = if app.animating() {
                     let pulse = 0.5 + 0.5 * (app.t * 6.0).sin();
@@ -2355,5 +2516,108 @@ let x = 1;
             let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
             t.draw(|f| crate::ui::draw(f, &app)).unwrap();
         }
+    }
+
+    #[test]
+    fn stacked_turns_cache_hits_on_scroll_and_invalidates() {
+        let dir = tempfile::tempdir().unwrap();
+        let d1 = AnswerDoc {
+            id: "1".into(),
+            ts_ms: 1000,
+            prompt: "first?".into(),
+            markdown: "one\ntwo\nthree\nfour\nfive".into(),
+            disagreements: Vec::new(),
+        };
+        let d2 = AnswerDoc {
+            id: "2".into(),
+            ts_ms: 2000,
+            prompt: "second?".into(),
+            markdown: "alpha\nbeta\ngamma".into(),
+            disagreements: Vec::new(),
+        };
+        save_answer(dir.path(), "s1", &d1).unwrap();
+        save_answer(dir.path(), "s1", &d2).unwrap();
+
+        let mut app = App::new(Screen::Answering, 3.3, false, false, ColorTier::TrueColor)
+            .with_live(Reducer::new())
+            .with_chat(crate::app::ChatCfg {
+                session: "s1".into(),
+                spool_dir: dir.path().to_path_buf(),
+                relay: Some("t1".into()),
+            });
+        app.on_telemetry_at(
+            &Envelope {
+                ts_ms: 1000,
+                event: Event::AnswerReady {
+                    id: "1".into(),
+                    gist: "g1".into(),
+                    disagreement_count: 0,
+                    top_topic: None,
+                },
+            },
+            1000,
+        );
+        app.on_telemetry_at(
+            &Envelope {
+                ts_ms: 2000,
+                event: Event::AnswerReady {
+                    id: "2".into(),
+                    gist: "g2".into(),
+                    disagreement_count: 0,
+                    top_topic: None,
+                },
+            },
+            2000,
+        );
+        app.screen = Screen::Answering;
+
+        let stats = || TURN_ROW_CACHE.with(|c| (c.borrow().hits, c.borrow().misses));
+        let reset = || TURN_ROW_CACHE.with(|c| c.borrow_mut().reset_stats());
+
+        let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        TURN_ROW_CACHE.with(|c| c.borrow_mut().entries.clear());
+        reset();
+        term.draw(|f| crate::ui::draw(f, &app)).unwrap();
+        assert_eq!(stats(), (0, 2), "first draw should miss for both turns");
+
+        // Scrolling on steady turns must be 100% cache hits.
+        reset();
+        app.on_key(crossterm::event::KeyEvent::from(
+            crossterm::event::KeyCode::PageUp,
+        ));
+        term.draw(|f| crate::ui::draw(f, &app)).unwrap();
+        assert_eq!(stats(), (2, 0), "scroll should hit cache for all turns");
+
+        // Width change clears and misses for both turns.
+        reset();
+        let mut wide = Terminal::new(TestBackend::new(60, 24)).unwrap();
+        wide.draw(|f| crate::ui::draw(f, &app)).unwrap();
+        assert_eq!(stats(), (0, 2), "width change should invalidate cache");
+
+        // Updating answer body invalidates only the changed turn.
+        let d2_updated = AnswerDoc {
+            markdown: "alpha\nbeta\ngamma\ndelta".into(),
+            ..d2
+        };
+        save_answer(dir.path(), "s1", &d2_updated).unwrap();
+        app.on_telemetry_at(
+            &Envelope {
+                ts_ms: 2000,
+                event: Event::AnswerReady {
+                    id: "2".into(),
+                    gist: "g2".into(),
+                    disagreement_count: 0,
+                    top_topic: None,
+                },
+            },
+            2001,
+        );
+        reset();
+        wide.draw(|f| crate::ui::draw(f, &app)).unwrap();
+        assert_eq!(
+            stats(),
+            (1, 1),
+            "changing doc body should miss only that turn"
+        );
     }
 }
