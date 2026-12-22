@@ -270,7 +270,7 @@ mod tests {
         );
 
         assert_eq!(
-            wing_tone("Opus · ready", "opus-5.5 · 22% sess", false, false),
+            wing_tone("Opus · ready", "opus-5.6 · 22% sess", false, false),
             WingTone::Healthy
         );
     }

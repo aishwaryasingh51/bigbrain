@@ -82,7 +82,7 @@ pub fn draw(f: &mut Frame, app: &App, pal: Pal, area: Rect) {
             ),
             None => (
                 format!("{} Opus · ready", o_style.glyph),
-                "opus-5.5 · 22% sess".into(),
+                "opus-5.6 · 22% sess".into(),
                 format!("{} Neon · ready", n_style.glyph),
                 "gemini-4 · 84% rem".into(),
             ),

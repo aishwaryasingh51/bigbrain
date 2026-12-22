@@ -1800,8 +1800,14 @@ fn short_subagent_model(raw: &str) -> String {
 
 fn short_model(raw: &str) -> String {
     let low = raw.trim().to_ascii_lowercase();
+    if low.contains("sonnet-5-6") || low.contains("sonnet-5.6") {
+        return "sonnet-5.6".to_string();
+    }
     if low.contains("sonnet-5-5") || low.contains("sonnet-5.5") {
         return "sonnet-5.5".to_string();
+    }
+    if low.contains("opus-5-6") || low.contains("opus-5.6") {
+        return "opus-5.6".to_string();
     }
     if low.contains("opus-4-6") || low.contains("opus-4.6") {
         return "opus-4.6".to_string();
@@ -2182,6 +2188,13 @@ mod tests {
     use std::io::Write;
 
     #[test]
+    fn short_model_labels_current_and_previous_claude() {
+        assert_eq!(short_model("claude-opus-5-6[1m]"), "opus-5.6");
+        assert_eq!(short_model("claude-sonnet-5-6-medium"), "sonnet-5.6");
+        assert_eq!(short_model("claude-sonnet-5-5-medium"), "sonnet-5.5");
+    }
+
+    #[test]
     fn verified_partner_msg_with_user_request_wrapper_emits_spark_and_working() {
         let mut p = AgyParser::new(Some("t1a".into()));
         let line = serde_json::json!({
@@ -2377,7 +2390,7 @@ mod tests {
         let l1 = serde_json::json!({
             "source": "MODEL",
             "type": "PLANNER_RESPONSE",
-            "model": "claude-sonnet-5-5-medium",
+            "model": "claude-sonnet-5-6-medium",
             "input_tokens": 200_000,
             "cache_read_tokens": 50_000,
             "content": "working on it"
@@ -2386,7 +2399,7 @@ mod tests {
         let evs1 = p.parse_line(&l1, 10);
         assert!(evs1.iter().any(|e| matches!(
             &e.event,
-            Event::StandIn { active: true, model: Some(m) } if m == "sonnet-5.5"
+            Event::StandIn { active: true, model: Some(m) } if m == "sonnet-5.6"
         )));
         assert!(evs1.iter().any(|e| e.event
             == Event::Context {
@@ -2510,7 +2523,7 @@ mod tests {
             serde_json::json!({
                 "source": "MODEL",
                 "type": "PLANNER_RESPONSE",
-                "model": "claude-sonnet-5-5-medium",
+                "model": "claude-sonnet-5-6-medium",
                 "input_tokens": 100_000,
                 "content": "ok"
             })
@@ -2831,14 +2844,14 @@ mod tests {
         let l2 = serde_json::json!({
             "source": "MODEL",
             "type": "PLANNER_RESPONSE",
-            "model": "claude-sonnet-5-5-medium",
+            "model": "claude-sonnet-5-6-medium",
             "content": "standing in"
         })
         .to_string();
         let evs2 = p.parse_line(&l2, 20);
         assert!(evs2.iter().any(|e| matches!(
             &e.event,
-            Event::StandIn { active: true, model: Some(m) } if m == "sonnet-5.5"
+            Event::StandIn { active: true, model: Some(m) } if m == "sonnet-5.6"
         )));
 
         let l3 = serde_json::json!({

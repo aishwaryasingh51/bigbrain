@@ -516,18 +516,18 @@ fn contexts(evs: &[Envelope]) -> Vec<u8> {
 #[test]
 fn context_percent_uses_input_plus_cache_against_the_window() {
     // 200k window by default.
-    let t = assistant_line("claude-sonnet-5-5", 10, 40_000, 10_000);
+    let t = assistant_line("claude-sonnet-5-6", 10, 40_000, 10_000);
     assert_eq!(contexts(&transcript_events(&t, None)), [25]);
     // [1m] models get a 1M window.
-    let t = assistant_line("claude-opus-5-5[1m]", 10, 200_000, 60_000);
+    let t = assistant_line("claude-opus-5-6[1m]", 10, 200_000, 60_000);
     assert_eq!(contexts(&transcript_events(&t, None)), [26]);
     // Already past 200k means the window is 1M.
-    let t = assistant_line("claude-opus-5-5", 0, 260_000, 0);
+    let t = assistant_line("claude-opus-5-6", 0, 260_000, 0);
     assert_eq!(contexts(&transcript_events(&t, None)), [26]);
     // Repeats are not re-emitted; synthetic and usage-less lines are ignored.
     let t = [
-        assistant_line("claude-sonnet-5-5", 0, 20_000, 0),
-        assistant_line("claude-sonnet-5-5", 0, 20_000, 0),
+        assistant_line("claude-sonnet-5-6", 0, 20_000, 0),
+        assistant_line("claude-sonnet-5-6", 0, 20_000, 0),
         assistant_line("<synthetic>", 0, 90_000, 0),
         r#"{"type":"assistant","message":{"content":[]}}"#.to_string(),
     ]

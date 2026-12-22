@@ -118,11 +118,11 @@ and conclusions.
     doing your own parts, and resume together. The best result beats the
     fastest one.
   - **Neon on Claude fallback.** Gemini and Claude are separate quota pools
-    in agy. A watcher switches Neon to agy Sonnet 5.5 medium when Gemini is
+    in agy. A watcher switches Neon to agy Sonnet 5.6 medium when Gemini is
     at 0% and Claude isn't, and back when Gemini recovers. Never agy Opus: it
     drains the shared Claude/GPT bucket fast. In fallback both halves are
     Claude-family, so blind-spot checks are weaker: tell the user. ALL Gemini
-    limbs fail then: use agy claude-sonnet-5-5-low via hc run, or ask Opus for
+    limbs fail then: use agy claude-sonnet-5-6-low via hc run, or ask Opus for
     Claude-sub limbs. PDF/audio reads fail under Sonnet.
     Manual: `bigbrain-neon fallback on|off|status`.
 - **Stand-in mode** (the user, 2026-11-26). When `bigbrain-fallback` moves
@@ -253,7 +253,7 @@ up every Herdr limb you started (`hc kill <n>; hc rm <n>`).
   in agy, verified 2026-11-26 with `agy -p /quota`; NOT the user's Claude
   subscription, so it eases both other pools — spawned by Neon):
   - Precise edits, builds and verification scripts in agy: `hc run --bg
-    --name <n> agy --model claude-sonnet-5-5-low|medium|high -i "<brief>;
+    --name <n> agy --model claude-sonnet-5-6-low|medium|high -i "<brief>;
     report with hc send $HC_TERMINAL_ID"` (`invoke_subagent` only takes
     Gemini tiers). Clean up with `hc kill <n>; hc rm <n>`.
   - They still run under agy's allow rules and macOS sandbox, so Keychain

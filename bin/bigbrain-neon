@@ -5,7 +5,7 @@ command -v setsid >/dev/null 2>&1 || setsid() { "$@"; }   # macOS has no setsid
 # (Claude via system prompt or SessionStart hook, agy via `agy --agent bigbrain`, whose
 # agent file is a symlink to BIGBRAIN.md). No intro message, no handshake.
 #   pair | open [--dry-run] | hook [--dry-run] | on | off | ask "<msg>" | partner
-#   fallback on|off|status: switch Neon to agy Claude Sonnet 5.5 when Gemini quota is out (bigbrain-fallback)
+#   fallback on|off|status: switch Neon to agy Claude Sonnet 5.6 when Gemini quota is out (bigbrain-fallback)
 LOG="$HOME/.local/state/bigbrain-neon/log"
 BB="$HOME/.config/bigbrain/BIGBRAIN.md"
 mkdir -p "$(dirname "$LOG")"

@@ -42,7 +42,7 @@ fn idle_strings() {
     for s in [
         "Opus · ready",
         "Neon · ready",
-        "opus-5.5 · 22% sess",
+        "opus-5.6 · 22% sess",
         "gemini-4 · 84% rem",
         "█▀▀▀▄",
         "^b focus cortex",
@@ -66,7 +66,7 @@ fn thinking_strings() {
         "thinking",
         "hooks, not scraping",
         "cell shader",
-        "sonnet-5.5",
+        "sonnet-5.6",
         "flash-lite",
         "enter steer",
     ] {

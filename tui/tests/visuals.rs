@@ -174,7 +174,7 @@ fn non_featured_limb_labels_read_as_well_as_flash_lite_yet_stay_secondary() {
         }
         panic!("{word} not drawn");
     };
-    let (haiku, flash, featured) = (find("haiku"), find("flash-lite"), find("sonnet-5.5"));
+    let (haiku, flash, featured) = (find("haiku"), find("flash-lite"), find("sonnet-5.6"));
     assert!(haiku >= 135.0, "haiku label too dim: {haiku}");
     assert!(haiku >= 0.88 * flash, "haiku {haiku} vs flash-lite {flash}");
     assert!(haiku < featured, "non-featured stays secondary");

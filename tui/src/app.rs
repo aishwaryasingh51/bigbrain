@@ -2376,7 +2376,7 @@ fn sample_limbs() -> Vec<Limb> {
         ),
         l(
             Pool::AgyClaude,
-            "sonnet-5.5",
+            "sonnet-5.6",
             "cell shader",
             3.8,
             0.7,

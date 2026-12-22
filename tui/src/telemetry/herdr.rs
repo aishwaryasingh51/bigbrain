@@ -165,7 +165,7 @@ impl HerdrParser {
                 ts_ms,
                 event: Event::StandIn {
                     active,
-                    model: active.then(|| "sonnet-5.5".to_string()),
+                    model: active.then(|| "sonnet-5.6".to_string()),
                 },
             });
         }
@@ -1046,8 +1046,14 @@ fn basename(path: &str) -> &str {
 
 fn short_model(raw: &str) -> String {
     let low = raw.trim().to_ascii_lowercase();
+    if low.contains("sonnet-5-6") || low.contains("sonnet-5.6") {
+        return "sonnet-5.6".to_string();
+    }
     if low.contains("sonnet-5-5") || low.contains("sonnet-5.5") {
         return "sonnet-5.5".to_string();
+    }
+    if low.contains("opus-5-6") || low.contains("opus-5.6") {
+        return "opus-5.6".to_string();
     }
     if low.contains("opus-4-6") || low.contains("opus-4.6") {
         return "opus-4.6".to_string();
@@ -1067,6 +1073,13 @@ fn short_model(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_model_labels_current_and_previous_claude() {
+        assert_eq!(short_model("claude-opus-5-6[1m]"), "opus-5.6");
+        assert_eq!(short_model("claude-sonnet-5-6-medium"), "sonnet-5.6");
+        assert_eq!(short_model("claude-sonnet-5-5-medium"), "sonnet-5.5");
+    }
 
     #[test]
     fn trust_prompt_is_blocked_not_an_approval() {
@@ -1225,7 +1238,7 @@ mod tests {
             "address": "t1e",
             "parent": "t1b",
             "state": "live",
-            "foreground": {"argv": ["agy", "--model", "claude-sonnet-5-5-medium", "-i", "fix bug"]}
+            "foreground": {"argv": ["agy", "--model", "claude-sonnet-5-6-medium", "-i", "fix bug"]}
         })
         .to_string();
         assert_eq!(
@@ -1234,7 +1247,7 @@ mod tests {
                 id: "hc:t1e".into(),
                 half: Half::Neon,
                 pool: Pool::AgyClaude,
-                model: "sonnet-5.5".into(),
+                model: "sonnet-5.6".into(),
                 job: "fix bug".into()
             }
         );
@@ -1320,7 +1333,7 @@ mod tests {
             stand(p.parse_line(&snap("claude"), 2)),
             vec![Event::StandIn {
                 active: true,
-                model: Some("sonnet-5.5".into())
+                model: Some("sonnet-5.6".into())
             }]
         );
         assert!(stand(p.parse_line(&snap("manual"), 3)).is_empty());

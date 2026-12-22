@@ -154,7 +154,7 @@ mod tests {
                 },
                 Limb {
                     pool: Pool::AgyClaude,
-                    model: "sonnet-5.5".to_string(),
+                    model: "sonnet-5.6".to_string(),
                     job: "cell shader".to_string(),
                     elapsed_secs: 3.8,
                     progress: 0.7,
@@ -225,7 +225,7 @@ mod tests {
             "expected Braille gyri, got {braille_count}"
         );
         assert!(text.contains("hooks, not scraping"));
-        assert!(text.contains("sonnet-5.5 · cell shader (3.8s)"));
+        assert!(text.contains("sonnet-5.6 · cell shader (3.8s)"));
     }
 
     #[test]

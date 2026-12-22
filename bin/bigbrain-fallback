@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # bigbrain-fallback: keep Neon (agy in a Herdr pane) working when Gemini quota runs out
-# by switching her to agy's Claude Sonnet 5.5 (medium), and back when Gemini recovers.
+# by switching her to agy's Claude Sonnet 5.6 (medium), and back when Gemini recovers.
 # Called by bigbrain-neon: `bigbrain-neon fallback on|off|status`; the watcher is started by
 # bigbrain-neon when Neon launches and stopped by `bigbrain-neon off`. Portable (macOS + Linux).
 #   bigbrain-fallback on|off|status [opus-terminal]
@@ -14,7 +14,7 @@ BBSTATE="$HOME/.local/state/bigbrain"
 LOG="$BBSTATE/neon-fallback.log"
 AWAYLOG="$BBSTATE/neon-away-log.md"
 AGY_SETTINGS_FILE="$HOME/.gemini/antigravity-cli/settings.json"
-CLAUDE_MODEL="${BIGBRAIN_FALLBACK_MODEL:-claude-sonnet-5-5-medium}"
+CLAUDE_MODEL="${BIGBRAIN_FALLBACK_MODEL:-claude-sonnet-5-6-medium}"
 GEMINI_MODEL="${BIGBRAIN_NEON_MODEL:-gemini-pro-orchestrator-neon}"
 for _m in "$CLAUDE_MODEL" "$GEMINI_MODEL"; do
   [[ "$_m" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bigbrain-fallback: invalid model name in BIGBRAIN_FALLBACK_MODEL/BIGBRAIN_NEON_MODEL (allowed: A-Za-z0-9._-)" >&2; exit 1; }
@@ -176,8 +176,8 @@ go_claude() {  # <opus> <neon> <reason>
   local rs back="" away; rs=$(gemini_reset); [ -n "$rs" ] && back=", back ~$rs"
   away="NEON AWAY (Gemini quota out$back): stand-in mode per BIGBRAIN.md."
   away_mark away "Reason: $3. $(quota_summary)"
-  notify "$2" "$away Gemini quota out; you are now on Claude Sonnet 5.5 in agy. read_file can't open PDFs/audio; for limbs use agy claude-sonnet-5-5-low via hc run or ask Opus. Continue your task."
-  notify "$1" "$away Neon switched to Claude Sonnet 5.5 in agy ($3). Both halves are Claude-family now, so tell the user: blind-spot checks are weaker. Gemini Flash limbs fail meanwhile."
+  notify "$2" "$away Gemini quota out; you are now on Claude Sonnet 5.6 in agy. read_file can't open PDFs/audio; for limbs use agy claude-sonnet-5-6-low via hc run or ask Opus. Continue your task."
+  notify "$1" "$away Neon switched to Claude Sonnet 5.6 in agy ($3). Both halves are Claude-family now, so tell the user: blind-spot checks are weaker. Gemini Flash limbs fail meanwhile."
 }
 go_gemini() {  # <opus> <neon> <reason>
   do_switch "$2" "$GEMINI_MODEL" || return 1
@@ -315,7 +315,7 @@ cmd_on() {
   manual_neon "$1"
   [ "$(mode_of "$NEON")" = "" ] || { echo "already in fallback ($(mode_of "$NEON"))"; return 0; }
   wait_free || return 1
-  go_claude "$OPUS" "$NEON" manual && echo "Neon switched to Claude Sonnet 5.5 (manual)" || { echo "switch failed, see $LOG" >&2; return 1; }
+  go_claude "$OPUS" "$NEON" manual && echo "Neon switched to Claude Sonnet 5.6 (manual)" || { echo "switch failed, see $LOG" >&2; return 1; }
 }
 cmd_off() {
   manual_neon "$1"

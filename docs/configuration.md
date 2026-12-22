@@ -5,7 +5,7 @@ All optional environment variables; defaults are the current behaviour.
 | Variable | Default | Purpose |
 |---|---|---|
 | `BIGBRAIN_NEON_MODEL` | `gemini-pro-orchestrator-neon` | agy model id `bigbrain-fallback` switches Neon back to when Gemini quota recovers |
-| `BIGBRAIN_FALLBACK_MODEL` | `claude-sonnet-5-5-medium` | agy model id Neon switches to when Gemini quota is out |
+| `BIGBRAIN_FALLBACK_MODEL` | `claude-sonnet-5-6-medium` | agy model id Neon switches to when Gemini quota is out |
 | `BIGBRAIN_NEON_AGY_MODEL` | `Orchestrator (Neon)` | agy model name for Neon's session (`neon-look`) |
 | `BIGBRAIN_NEON_PLANNER` | `Gemini 4 Neon (Medium)` | orchestrator planner model (`neon-look`) |
 | `BIGBRAIN_NEON_EXECUTOR` | `Gemini 4 Hydrogen (Medium)` | orchestrator executor model (`neon-look`) |

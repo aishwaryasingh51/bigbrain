@@ -93,7 +93,7 @@ flowchart TB
   Fallback["bigbrain-fallback Watcher (agy -p /quota + hc)"] -.->|"Stand-in /model switch"| PaneR
   PaneL --> Pool1["Pool 1: Claude Subscription Limbs (Haiku / Sonnet)"]
   PaneR --> Pool2["Pool 2: Antigravity Gemini Limbs (Flash / Hydrogen)"]
-  PaneR --> Pool3["Pool 3: Antigravity Claude-GPT Limbs (Sonnet 5.5)"]
+  PaneR --> Pool3["Pool 3: Antigravity Claude-GPT Limbs (Sonnet 5.6)"]
 ```
 *Figure 1: Side-by-side runtime architecture, shared constitutional/memory layer, peer IPC, fallback watcher, and three-pool limb delegation.*
 
@@ -249,13 +249,13 @@ Big Brain eliminates both leaks by restricting frontier panes to concise orchest
 |---|---|---|---|
 | **Claude Subscription** (left) | Opus (pane); Haiku (`--effort low`), Sonnet (limbs) | Deep reasoning, precise diffs, Keychain/local shell access | Default for code edits, mechanical sweeps (Haiku), and sandbox-blocked tasks |
 | **Antigravity Gemini** (right) | Gemini 4 Neon (pane); Flash / Hydrogen-low & Hydrogen (limbs) | Live Google Search, multimodal/vision, wide context, cheap fan-out | Default for verification, large-context synthesis, media, and parallel search |
-| **Antigravity Claude/GPT** (right, separate pool) | `claude-sonnet-5-5-{low,medium,high}` via `hc run` (never `agy` Opus) | Precise edits/builds without touching Claude subscription | Eases Claude-sub load and powers fallback stand-in; obeys `agy` sandbox rules |
+| **Antigravity Claude/GPT** (right, separate pool) | `claude-sonnet-5-6-{low,medium,high}` via `hc run` (never `agy` Opus) | Precise edits/builds without touching Claude subscription | Eases Claude-sub load and powers fallback stand-in; obeys `agy` sandbox rules |
 
 ### 6.1 Proactive Limit Awareness & Stand-In Mode (`bigbrain-fallback`)
 
 Both hemispheres inspect partner pane status (`hc get <partner> | jq .status`) and quota windows before splitting work. Because Antigravity's `status.state` can lag as `"working"` after printing an in-pane quota error, `bin/bigbrain-fallback` inspects both `hc get` and trailing terminal text (`hc read`), then queries `agy -p /quota` (polling every `BIGBRAIN_NEON_FALLBACK_POLL=30` seconds normally and `BIGBRAIN_NEON_FALLBACK_SLOWPOLL=600` seconds while in fallback or when both pools are drained).
 
-When Gemini hits 0% in either the 5-hour or weekly window and Antigravity's Claude/GPT pool has headroom, `bigbrain-fallback` switches Neon's pane to `BIGBRAIN_FALLBACK_MODEL` (default `claude-sonnet-5-5-medium`) via `/model` keystrokes, restores `settings.json`'s persisted `.model` key so plain sessions stay unchanged, labels both panes `neon.fallback=claude` (or `manual` when toggled explicitly), notifies both halves, and logs markers to `$HOME/.local/state/bigbrain/neon-away-log.md`. When Gemini recovers, it switches back to `BIGBRAIN_NEON_MODEL` (default `gemini-pro-orchestrator-neon`).
+When Gemini hits 0% in either the 5-hour or weekly window and Antigravity's Claude/GPT pool has headroom, `bigbrain-fallback` switches Neon's pane to `BIGBRAIN_FALLBACK_MODEL` (default `claude-sonnet-5-6-medium`) via `/model` keystrokes, restores `settings.json`'s persisted `.model` key so plain sessions stay unchanged, labels both panes `neon.fallback=claude` (or `manual` when toggled explicitly), notifies both halves, and logs markers to `$HOME/.local/state/bigbrain/neon-away-log.md`. When Gemini recovers, it switches back to `BIGBRAIN_NEON_MODEL` (default `gemini-pro-orchestrator-neon`).
 
 Crucially, Big Brain enforces a strict **epistemic distinction** during fallback:
 - **Execution continuity:** The model in the right pane acts strictly as a *stand-in executor* taking Opus's briefs on Neon's side, appending every task, touched file, and commit hash to `neon-away-log.md` while never editing `BIGBRAIN.md` or shared memory.
