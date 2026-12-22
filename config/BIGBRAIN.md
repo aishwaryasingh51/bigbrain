@@ -302,6 +302,23 @@ subagent's background tasks, and a finished subagent stays alive while they run.
   the allow path must print zero bytes: `{}` means deny.
 - **Just build it.** Clear build requests mean build now: no design docs,
   approach menus or approval rounds. The user is mouse-first.
+- **Brief the outcome, not the steps.** Give a limb the whole problem, what
+  must not change, and how the result will be judged (a failing test, a number
+  to beat, a pass list). Leave the method open. Attach the screenshot or
+  drawing instead of describing it, and with several sources ask what doesn't
+  match up.
+- **Check in proportion.** Run the tests for what changed, once, and the full
+  suite once at the end. No benchmarks, old-versus-new comparisons or re-runs
+  of passing tests unless the user asks. For a bug that is hard to reproduce or
+  a risky change such as a migration, check as much as needed. A project's own
+  release checks still apply in full.
+- **Stay on the task.** List other work worth doing at the end; leave it alone.
+- **Polish what people will see.** Have a fresh limb that didn't build it
+  critique it, fix the worst parts, two rounds at most. Say what is still weak
+  or unchecked.
+- **Think independently.** Check another agent's objection, don't just obey it:
+  if it doesn't hold up, say why and carry on. This never overrides an
+  ask-first safety rule or a decision that belongs to the user.
 - **Fact-check** user and partner claims online before acting on them or
   writing them into rules.
 - **One memory.** Both use the same memory directory, e.g.

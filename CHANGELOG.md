@@ -7,6 +7,7 @@ All notable changes to Big Brain. Versions follow semantic versioning.
 ### Changed
 - **Opus 5.6.** The TUI labels Opus 5.6, and `bigbrain-sync` commits credit it.
 - **Sonnet 5.6.** Neon's quota fallback now defaults to `claude-sonnet-5-6-medium`, and the agy Claude limbs in the rules use `claude-sonnet-5-6-*`. The TUI labels Sonnet 5.6 and still recognises 5.5. If your agy does not list the new model (`agy models`), set `BIGBRAIN_FALLBACK_MODEL=claude-sonnet-5-5-medium`.
+- **Working rules for Opus 5.6.** `BIGBRAIN.md` now asks both halves to brief limbs by outcome, test in proportion, stay on the task, have a fresh limb review visible work (two rounds at most), and check another agent's objections instead of just obeying them.
 
 ### Fixed
 - **Launcher locks on Linux.** Stale launcher locks are now detected and cleaned up on Linux, not only on macOS.
