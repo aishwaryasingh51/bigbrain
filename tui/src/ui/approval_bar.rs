@@ -498,16 +498,20 @@ mod tests {
     fn bar_follows_the_focus_hint_and_arming() {
         let mut a = app_with(Screen::Idle, "git push origin main", true, false);
         let out = render_to_string(&a, 120, 36);
-        assert!(
-            out.contains("Esc then a/d/p") || out.contains("Esc then a approve"),
-            "{out}"
-        );
+        // Each OS shows the longest of its own hints that fits beside the buttons.
+        let (hint, focused) = if cfg!(target_os = "macos") {
+            ("Esc then a approve", "a approve")
+        } else {
+            ("Alt+A/D/P", " a/d/p ")
+        };
+        assert!(out.contains(hint), "{out}");
         let esc = crossterm::event::KeyEvent::new(
             crossterm::event::KeyCode::Esc,
             crossterm::event::KeyModifiers::NONE,
         );
         a.on_key_at(esc, 1500);
-        assert!(render_to_string(&a, 120, 36).contains("a approve"));
+        let out = render_to_string(&a, 120, 36);
+        assert!(out.contains(focused), "{out}");
     }
 
     #[test]
