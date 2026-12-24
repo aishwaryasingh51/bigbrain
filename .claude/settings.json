@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "cd \"${CLAUDE_PROJECT_DIR:-.}\" && if [ -f tui/Cargo.toml ]; then (cd tui && cargo build -q && cargo test -q) >/dev/null 2>&1 || { echo 'tui build or tests failing: fix before ending the turn' >&2; exit 2; }; fi; exit 0"
+            "command": "cd \"${CLAUDE_PROJECT_DIR:-.}\" && if [ -f tui/Cargo.toml ]; then t=$(mktemp -d \"${TMPDIR:-/tmp}/bigbrain-hook.XXXXXX\") || exit 2; trap 'rm -rf \"$t\"' EXIT; trap 'exit 2' HUP INT TERM; (export CARGO_TARGET_DIR=\"$t\"; cd tui && cargo build -q && cargo test -q) >/dev/null 2>&1 || { echo 'tui build or tests failing: fix before ending the turn' >&2; exit 2; }; fi; exit 0"
           }
         ]
       }

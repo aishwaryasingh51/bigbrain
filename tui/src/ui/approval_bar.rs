@@ -498,16 +498,28 @@ mod tests {
     fn bar_follows_the_focus_hint_and_arming() {
         let mut a = app_with(Screen::Idle, "git push origin main", true, false);
         let out = render_to_string(&a, 120, 36);
-        assert!(
-            out.contains("Esc then a/d/p") || out.contains("Esc then a approve"),
-            "{out}"
-        );
+        // macOS leads with the Esc route; elsewhere Alt is the direct one, and
+        // at this width only the short hint fits beside the buttons.
+        if cfg!(target_os = "macos") {
+            assert!(
+                out.contains("Esc then a/d/p") || out.contains("Esc then a approve"),
+                "{out}"
+            );
+        } else {
+            assert!(out.contains("Alt+A/D/P"), "{out}");
+        }
         let esc = crossterm::event::KeyEvent::new(
             crossterm::event::KeyCode::Esc,
             crossterm::event::KeyModifiers::NONE,
         );
         a.on_key_at(esc, 1500);
-        assert!(render_to_string(&a, 120, 36).contains("a approve"));
+        let out = render_to_string(&a, 120, 36);
+        if cfg!(target_os = "macos") {
+            assert!(out.contains("a approve"), "{out}");
+        } else {
+            // The longer "Enter back to chat" hint does not fit beside the buttons.
+            assert!(out.contains("a/d/p") && !out.contains("Alt+A/D/P"), "{out}");
+        }
     }
 
     #[test]

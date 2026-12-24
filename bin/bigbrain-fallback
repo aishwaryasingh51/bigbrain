@@ -109,7 +109,7 @@ type_keys() {  # <terminal> <text>
 restore_model() {  # <value>
   [ -n "$1" ] && [ -f "$AGY_SETTINGS_FILE" ] || return 0
   local tmp="$AGY_SETTINGS_FILE.fallback.$$" mode
-  mode=$(stat -f %Lp "$AGY_SETTINGS_FILE" 2>/dev/null || stat -c %a "$AGY_SETTINGS_FILE" 2>/dev/null)
+  mode=$(stat -c %a "$AGY_SETTINGS_FILE" 2>/dev/null || stat -f %Lp "$AGY_SETTINGS_FILE" 2>/dev/null)
   case "$mode" in [0-7][0-7][0-7]|[0-7][0-7][0-7][0-7]) ;; *) mode=600;; esac
   # settings.json holds secrets: temp file is private from creation and keeps the original mode
   if ( umask 077; jq --arg m "$1" '.model = $m' "$AGY_SETTINGS_FILE" > "$tmp" 2>/dev/null ) \
