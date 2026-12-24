@@ -5,7 +5,7 @@ edition = "2024"
 description = "Big Brain terminal UI: one chat box, two AI halves, one living brain"
 publish = false
 license = "MIT"
-repository = "https://github.com/aishwaryasingh51/bigbrain"
+repository = "https://github.com/ohmygodjim/bigbrain"
 
 [lib]
 name = "bigbrain_tui"

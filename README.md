@@ -107,7 +107,7 @@ Motion is a feature, never a requirement. `--ascii`, `--static` and `--reduce-mo
 **Prerequisites:** Herdr (`herdr-app` and the `hc` CLI), Claude Code (`claude`), the Antigravity CLI (`agy` 1.5.16 or newer), `jq`, `git`, and a Rust toolchain. On Linux, install the ALSA development headers (`libasound2-dev` or `alsa-lib`) for the optional sound cues.
 
 ```bash
-git clone https://github.com/aishwaryasingh51/bigbrain && cd bigbrain
+git clone https://github.com/ohmygodjim/bigbrain && cd bigbrain
 ./install.sh                     # symlinks bin/, config/, the skill and the agy plugin into place
 cd tui && cargo build --release  # builds bigbrain-tui
 ```
